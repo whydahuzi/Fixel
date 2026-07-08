@@ -58,15 +58,22 @@ function buildViewer() {
     const tabs = document.getElementById('viewerTabs');
     MODELS.forEach((m, i) => {
         const tab = document.createElement('button');
-        tab.className = 'viewer-tab' + (i === 0 ? ' active' : '');
+        tab.className = 'viewer-tab';
         tab.textContent = m.label;
         tab.addEventListener('click', () => selectModel(m, tab));
         tabs.appendChild(tab);
+
+        if (i === 0) {
+            showViewerPrompt(m, tab);
+        }
     });
-    selectModel(MODELS[0], tabs.firstChild);
+
+    if (new URLSearchParams(location.search).get('load3d') === '1') {
+        selectModel(MODELS[0], tabs.firstChild);
+    }
 }
 
-function selectModel(m, tab) {
+function showViewerPrompt(m, tab) {
     document.querySelectorAll('.viewer-tab').forEach(t => t.classList.remove('active'));
     if (tab) tab.classList.add('active');
     currentModel = m;
@@ -75,26 +82,41 @@ function selectModel(m, tab) {
     const main = document.getElementById('viewerMain');
     main.innerHTML = '';
 
-    // click-to-load overlay so the page doesn't fetch tens of MB up front
     const overlay = document.createElement('div');
     overlay.className = 'viewer-load';
     overlay.style.backgroundImage = `url('${m.poster}')`;
     overlay.innerHTML = `
         <button class="viewer-load-btn">
             <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
-            Load interactive 3D
+            Click a scene above to load 3D
         </button>
-        <div class="viewer-load-note">Downloads the generated GLB mesh (~40–50 MB)</div>`;
-    overlay.addEventListener('click', () => loadModel(m, main));
+        <div class="viewer-load-note">Models are loaded from assets/models/*.glb</div>`;
+    overlay.addEventListener('click', () => selectModel(m, tab));
     main.appendChild(overlay);
+}
 
-    // deep-link: ?load3d=1 skips the click-to-load overlay
-    if (new URLSearchParams(location.search).get('load3d') === '1') {
-        loadModel(m, main);
-    }
+function selectModel(m, tab) {
+    document.querySelectorAll('.viewer-tab').forEach(t => t.classList.remove('active'));
+    if (tab) tab.classList.add('active');
+    currentModel = m;
+    document.getElementById('viewerInput').src = m.input;
+    loadModel(m, document.getElementById('viewerMain'));
 }
 
 function loadModel(m, main) {
+    // file:// blocks module scripts + GLB fetch; explain instead of failing silently
+    if (location.protocol === 'file:') {
+        main.innerHTML = `
+            <div class="viewer-load" style="cursor:default;">
+                <div style="max-width:520px;text-align:center;color:#fff;font-size:15px;line-height:1.7;">
+                    Browsers cannot load module scripts and GLB files reliably from <b>file://</b>.<br>
+                    Start a local web server from the <b>Fixel</b> directory, for example
+                    <code style="background:#333;padding:2px 8px;border-radius:4px;">python -m http.server</code>,
+                    then open <b>http://localhost:8000</b>, or use the deployed GitHub Pages version.
+                </div>
+            </div>`;
+        return;
+    }
     main.innerHTML = `
         <div class="progress-bar-wrap"><div class="progress-bar" id="mvProgress"></div></div>
         <model-viewer
@@ -114,23 +136,31 @@ function loadModel(m, main) {
     mv.addEventListener('progress', (e) => {
         bar.style.width = (e.detail.totalProgress * 100).toFixed(1) + '%';
         if (e.detail.totalProgress >= 1) {
-            setTimeout(() => bar.parentElement.remove(), 600);
+            setTimeout(() => bar.parentElement?.remove(), 600);
         }
+    });
+    mv.addEventListener('error', () => {
+        main.innerHTML = `
+            <div class="viewer-load" style="cursor:default;">
+                <div style="color:#fff;font-size:15px;">Model failed to load. Check the asset path or network, then refresh and try again.</div>
+            </div>`;
     });
 }
 
 /* ---------- gallery ---------- */
 const GALLERY = [
-    { id: '0001',      set: 'floor plan', video: 'assets/videos/floor_plan/0001.mp4',      input: 'assets/images/inputs/0001.jpg' },
-    { id: '0003',      set: 'floor plan', video: 'assets/videos/floor_plan/0003.mp4',      input: 'assets/images/inputs/0003.jpg' },
-    { id: '0004',      set: 'floor plan', video: 'assets/videos/floor_plan/0004.mp4',      input: 'assets/images/inputs/0004.jpg' },
-    { id: '0005',      set: 'floor plan', video: 'assets/videos/floor_plan/0005.mp4',      input: 'assets/images/inputs/0005.jpg' },
-    { id: '0006',      set: 'floor plan', video: 'assets/videos/floor_plan/0006.mp4',      input: 'assets/images/inputs/0006.jpg' },
-    { id: '0009',      set: 'floor plan', video: 'assets/videos/floor_plan/0009.mp4',      input: 'assets/images/inputs/0009.jpg' },
-    { id: '20_0_13_3', set: 'floor plan', video: 'assets/videos/floor_plan/20_0_13_3.mp4', input: 'assets/images/inputs/20_0_13_3.jpg' },
-    { id: 'f96229ee',  set: '3D-FRONT',   video: 'assets/videos/3dfront/f96229ee.mp4',     input: 'assets/images/inputs/f96229ee.jpg' },
-    { id: 'fa21ce43',  set: '3D-FRONT',   video: 'assets/videos/3dfront/fa21ce43.mp4',     input: 'assets/images/inputs/fa21ce43.jpg' },
-    { id: 'e802c7bd',  set: '3D-FRONT',   video: 'assets/videos/3dfront/e802c7bd.mp4',     input: 'assets/images/inputs/e802c7bd.jpg' },
+    { id: '0001',       set: 'floor plan', video: 'assets/videos/floor_plan/0001.mp4',       input: 'assets/images/inputs/0001.jpg' },
+    { id: '0003',       set: 'floor plan', video: 'assets/videos/floor_plan/0003.mp4',       input: 'assets/images/inputs/0003.jpg' },
+    { id: '0004',       set: 'floor plan', video: 'assets/videos/floor_plan/0004.mp4',       input: 'assets/images/inputs/0004.jpg' },
+    { id: '0005',       set: 'floor plan', video: 'assets/videos/floor_plan/0005.mp4',       input: 'assets/images/inputs/0005.jpg' },
+    { id: '0006',       set: 'floor plan', video: 'assets/videos/floor_plan/0006.mp4',       input: 'assets/images/inputs/0006.jpg' },
+    { id: '0009',       set: 'floor plan', video: 'assets/videos/floor_plan/0009.mp4',       input: 'assets/images/inputs/0009.jpg' },
+    { id: '20_0_13_3',  set: 'floor plan', video: 'assets/videos/floor_plan/20_0_13_3.mp4',  input: 'assets/images/inputs/20_0_13_3.jpg' },
+    { id: 'floor_plan', set: 'floor plan', video: 'assets/videos/floor_plan/floor_plan.mp4', input: 'assets/images/inputs/floor_plan.jpg' },
+    { id: 'f96229ee',   set: '3D-FRONT',   video: 'assets/videos/3dfront/f96229ee.mp4',      input: 'assets/images/inputs/f96229ee.jpg' },
+    { id: 'fa21ce43',   set: '3D-FRONT',   video: 'assets/videos/3dfront/fa21ce43.mp4',      input: 'assets/images/inputs/fa21ce43.jpg' },
+    { id: 'e802c7bd',   set: '3D-FRONT',   video: 'assets/videos/3dfront/e802c7bd.mp4',      input: 'assets/images/inputs/e802c7bd.jpg' },
+    { id: 'e5f11661',   set: '3D-FRONT',   video: 'assets/videos/3dfront/e5f11661.mp4',      input: 'assets/images/inputs/e5f11661.jpg' },
 ];
 
 function buildGallery() {
@@ -176,3 +206,5 @@ function buildGallery() {
         gallery.appendChild(card);
     });
 }
+
+
