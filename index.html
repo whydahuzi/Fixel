@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fixel: A Plausible 2D-to-3D Top-View Floor Plan Generation Framework</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100;200;300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="css/main.css">
+    <script type="module" src="js/vendor/model-viewer.min.js"></script>
+</head>
+<body>
+
+    <!-- ============ HERO ============ -->
+    <div class="hero">
+        <video autoplay playsinline loop muted preload="auto" class="hero-bg" src="assets/videos/hero_bg.mp4"></video>
+        <div class="hero-grid"></div>
+        <div class="hero-overlay">
+            <div class="hero-content">
+                <div class="hero-badge">
+                    <span class="hb-step">TEXT PROMPT</span>
+                    <span class="hb-arrow">→</span>
+                    <span class="hb-step">2D TOP-VIEW</span>
+                    <span class="hb-arrow">→</span>
+                    <span class="hb-step hb-glow">3D HOUSE</span>
+                </div>
+                <div class="hero-title">F<span class="hero-title-small">IXEL</span></div>
+                <div class="hero-subtitle">A PLAUSIBLE 2D-TO-3D TOP-VIEW FLOOR PLAN GENERATION FRAMEWORK</div>
+                <div class="hero-tags">
+                    <span>SAM-Agent layout parsing</span><i>·</i>
+                    <span>Top-view LoRA adaptation</span><i>·</i>
+                    <span>Parallel cross-attention</span><i>·</i>
+                    <span>Layout-aligned assembly</span>
+                </div>
+                <div class="hero-links">
+                    <a class="hero-link" onclick="scrollToVideo()">
+                        <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+                        Watch Intro Video
+                    </a>
+                    <a class="hero-link" href="#" title="Coming soon">
+                        <svg viewBox="0 0 24 24"><path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z"/></svg>
+                        Read Research Paper
+                    </a>
+                    <a class="hero-link" href="https://github.com/whydahuzi/Fixel">
+                        <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12c0 4.42 2.87 8.17 6.84 9.5.5.09.66-.22.66-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.9 1.52 2.34 1.08 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02.8-.22 1.65-.33 2.5-.33s1.7.11 2.5.33c1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85V21c0 .27.16.59.67.48C19.14 20.16 22 16.42 22 12c0-5.52-4.48-10-10-10z"/></svg>
+                        Code
+                    </a>
+                </div>
+            </div>
+        </div>
+        <div id="scroll-indicator" class="scroll-indicator">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 13l5 5 5-5"/></svg>
+        </div>
+    </div>
+
+    <!-- ============ TAGLINE ============ -->
+    <div class="tagline">
+        <p>
+            Fixel (<span class="em">F</span>urn<span class="em">i</span>shing the Pi<span class="em">xel</span>s) converts
+            <span class="em">text prompts</span> or <span class="em">designer-provided top-view floorplans</span> into
+            <span class="em">complete house-level 3D scenes</span> — no paired house-level 3D supervision required.
+        </p>
+    </div>
+
+    <!-- ============ INTRO VIDEO ============ -->
+    <div class="video-wrapper" id="videoWrapper">
+        <video id="introVideo" controls playsinline preload="metadata" poster="assets/images/video_poster.jpg">
+            <source src="assets/videos/fixel.mp4" type="video/mp4">
+            Your browser does not support the video tag.
+        </video>
+    </div>
+
+    <div id="main">
+
+        <!-- ============ ABSTRACT ============ -->
+        <div class="x-section-title">Overview</div>
+        <div class="abstract-block">
+            <p>
+                Generating complete house-level 3D indoor scenes from minimal input remains difficult: single-image
+                methods operate on perspective views of individual rooms, where occlusion and partial observability hide
+                the global layout. We argue that a <b>top-view image</b> is a stronger intermediate representation —
+                it exposes room topology, object footprints, and spatial relationships in a single, occlusion-light
+                coordinate system.
+            </p>
+            <p>
+                Fixel progressively <b>parses structural and object-level layout cues</b>, <b>enhances instance crops</b>
+                with semantic context, <b>adapts a 3D generation model (TRELLIS.2) to compositional top-view inputs</b>
+                with auxiliary isometric-view guidance, and <b>assembles the generated meshes</b> with procedural
+                architectural geometry and layout-aligned pose recovery.
+            </p>
+        </div>
+        <div class="pipeline-figure">
+            <img src="assets/figures/pipeline.png" alt="Fixel pipeline overview">
+            <p class="figure-caption">
+                Overview of Fixel. Given a top-view image, we progressively parse the layout into structural masks and
+                object instances, generate top-view-aware 3D meshes, construct the architectural shell, and assemble the
+                final house-level 3D scene.
+            </p>
+        </div>
+
+        <!-- ============ KEY FEATURES ============ -->
+        <div class="x-section-title">Key Features</div>
+        <div class="feature-grid">
+            <div class="feature-card">
+                <div class="feature-icon yellow">
+                    <svg viewBox="0 0 24 24"><path d="M9.4 16.6L4.8 12l4.6-4.6L8 6l-6 6 6 6 1.4-1.4zm5.2 0l4.6-4.6-4.6-4.6L16 6l6 6-6 6-1.4-1.4z"/></svg>
+                </div>
+                <div class="feature-name">Text or Floorplan Input</div>
+                <p>A single text prompt is turned into a color-coded structural floorplan and furnished layout; designer-provided top views are supported directly.</p>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon red">
+                    <svg viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
+                </div>
+                <div class="feature-name">SAM-Agent Layout Parsing</div>
+                <p>Prompt-guided SAM3 combined with a VLM agent iteratively discovers instances, refines boundaries, and produces 3D-ready masks and semantic labels.</p>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon blue">
+                    <svg viewBox="0 0 24 24"><path d="M21 16.5c0 .38-.21.71-.53.88l-7.9 4.44c-.16.12-.36.18-.57.18-.21 0-.41-.06-.57-.18l-7.9-4.44A.991.991 0 0 1 3 16.5v-9c0-.38.21-.71.53-.88l7.9-4.44A.99.99 0 0 1 12 2c.21 0 .41.06.57.18l7.9 4.44c.32.17.53.5.53.88v9zM12 4.15L6.04 7.5 12 10.85l5.96-3.35L12 4.15z"/></svg>
+                </div>
+                <div class="feature-name">Top-View-Aware 3D Lifting</div>
+                <p>LoRA adaptation on a compositional top-view dataset plus parallel cross-attention with auxiliary isometric views fixes viewpoint bias and compositional collapse.</p>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon purple">
+                    <svg viewBox="0 0 24 24"><path d="M12 3L2 12h3v8h6v-6h2v6h6v-8h3L12 3z"/></svg>
+                </div>
+                <div class="feature-name">Layout-Aligned Assembly</div>
+                <p>Walls, floors, doors and windows are built procedurally; each generated mesh is placed by translation, scale and yaw recovery so the scene stays faithful to the 2D layout.</p>
+            </div>
+        </div>
+
+        <!-- ============ RESULTS TABLE ============ -->
+        <div class="stats-row">
+            <div class="stat-box"><div class="stat-num">4.81</div><div class="stat-label">Chamfer Distance ↓ <span>(vs 9.89 best baseline)</span></div></div>
+            <div class="stat-box"><div class="stat-num">0.92</div><div class="stat-label">F-Score ↑ <span>(vs 0.87 best baseline)</span></div></div>
+            <div class="stat-box"><div class="stat-num">0.46</div><div class="stat-label">Volume IoU ↑ <span>(≈2× best baseline)</span></div></div>
+            <div class="stat-box"><div class="stat-num">1.07</div><div class="stat-label">MMD-EMD ↓ <span>(vs 2.84 best baseline)</span></div></div>
+        </div>
+        <p class="stats-note">House-level comparison under a unified top-view protocol against MIDI, 3D-RE-GEN and DepR. Fixel is best on all reported geometry and distribution metrics.</p>
+
+        <!-- ============ INTERACTIVE 3D ============ -->
+        <div class="x-section-title">Interactive 3D Scenes</div>
+        <p class="section-intro">
+            Full house-level scenes generated by Fixel, viewable in your browser.
+            Drag to rotate&nbsp;·&nbsp;scroll to zoom&nbsp;·&nbsp;right-drag to pan.
+            Each viewer loads a real generated GLB mesh (40–50&nbsp;MB), so it may take a moment on first click.
+        </p>
+        <div class="viewer-tabs" id="viewerTabs"></div>
+        <div class="viewer-stage">
+            <div class="viewer-side">
+                <div class="viewer-side-title">Input top view</div>
+                <img id="viewerInput" src="" alt="Input floorplan">
+            </div>
+            <div class="viewer-main" id="viewerMain">
+                <!-- model-viewer injected here -->
+            </div>
+        </div>
+
+        <!-- ============ GALLERY ============ -->
+        <div class="x-section-title">More Generated Scenes</div>
+        <p class="section-intro">
+            Each card pairs the input top-view floorplan with a turntable rendering of the generated house-level scene.
+            Videos play on hover / tap.
+        </p>
+        <div class="gallery" id="gallery"></div>
+
+        <!-- ============ METHOD ============ -->
+        <div class="x-section-title">How It Works</div>
+
+        <div class="method-card reverse">
+            <div class="method-img"><img src="assets/figures/parsing.png" alt="Progressive layout parsing"></div>
+            <div class="method-text">
+                <div class="method-title">1 · Progressive Layout Parsing</div>
+                <p>
+                    A text-to-image model first generates a structural floorplan with explicit color constraints —
+                    <span class="chip red-chip">walls #FF0000</span>
+                    <span class="chip gold-chip">doors #FFD700</span>
+                    <span class="chip purple-chip">windows #8000FF</span> —
+                    so architecture can be recovered by simple color thresholding. The layout is then populated with
+                    furniture, and a <b>SAM-Agent</b> (SAM3 + VLM) extracts instance masks, crops and semantic labels.
+                </p>
+            </div>
+        </div>
+
+        <div class="method-card">
+            <div class="method-text">
+                <div class="method-title">2 · Semantics-Guided Enhancement</div>
+                <p>
+                    Raw top-view crops are tiny and blurry, and 3D models collapse on them. Each crop and its surrounding
+                    context are given to a VLM that writes a detailed top-view-aware prompt; the image model then
+                    regenerates a high-resolution, identity-preserving crop. This alone cuts Chamfer Distance by
+                    <b>~8.7×</b> versus raw crops.
+                </p>
+            </div>
+            <div class="method-img"><img src="assets/figures/enhancement.png" alt="Semantics-guided enhancement"></div>
+        </div>
+
+        <div class="method-card reverse">
+            <div class="method-img"><img src="assets/figures/adaptation.png" alt="Top-view adaptation"></div>
+            <div class="method-text">
+                <div class="method-title">3 · Top-View-Aware 3D Generation</div>
+                <p>
+                    TRELLIS.2 is adapted with <b>LoRA</b> on a compositional top-view dataset (support furniture with
+                    attached objects, rendered from strict top views). A <b>parallel cross-attention</b> mechanism lets the
+                    model jointly attend to the layout-faithful top-view crop and an auxiliary isometric view that carries
+                    richer geometric cues — without letting either overwhelm the other.
+                </p>
+            </div>
+        </div>
+
+        <div class="method-card">
+            <div class="method-text">
+                <div class="method-title">4 · Structural Modeling & Scene Assembly</div>
+                <p>
+                    Walls are extruded from the parsed masks, the floor texture is recovered by removing furniture and
+                    inpainting, and doors/windows are instantiated from an asset library. Each generated mesh is placed by
+                    matching its footprint to the 2D layout, with yaw solved by discrete Blender rendering and SSIM
+                    matching over 24 candidate angles.
+                </p>
+            </div>
+            <div class="method-img"><img src="assets/figures/assembly.png" alt="Scene assembly"></div>
+        </div>
+
+        <!-- ============ CITATION ============ -->
+        <div class="x-small-header">Citation</div>
+        <div class="bibtex-entry"><pre>@article{fixel2026,
+    title   = {Fixel: A Plausible 2D-to-3D Top-View Floor Plan Generation Framework},
+    journal = {Under review},
+    year    = {2026}
+}</pre></div>
+
+        <div class="x-small-header">Acknowledgements</div>
+        <p class="x-note">
+            Fixel builds on TRELLIS.2 for 3D object generation, SAM3 for segmentation, and public 3D datasets
+            (Objaverse, 3D-FUTURE, HSSD, TexVerse) for top-view adaptation. This page's design is inspired by the
+            TRELLIS.2 project page. All materials are provided solely for academic and research purposes.
+        </p>
+
+        <div style="height: 80px;"></div>
+    </div>
+
+    <div id="bottombar">
+        <div class="row">
+            <div><span class="brand">F<span style="font-size:10px;">IXEL</span></span> — A Plausible 2D-to-3D Top-View Floor Plan Generation Framework</div>
+            <div><a href="https://github.com/whydahuzi/Fixel">GitHub</a></div>
+        </div>
+    </div>
+
+    <script src="js/main.js"></script>
+</body>
+</html>
