@@ -28,30 +28,37 @@ document.addEventListener('DOMContentLoaded', () => {
 const MODELS = [
     {
         id: '0002',
-        label: 'Scene 0002',
+        label: 'Floor Plan 0002',
         glb: 'assets/models/0002.glb',
         input: 'assets/images/inputs/0002.jpg',
         poster: 'assets/images/renders/0002_angled_se.jpg',
         orbit: '-30deg 48deg 100%'
     },
     {
-        id: '0007',
-        label: 'Scene 0007',
-        glb: 'assets/models/0007.glb',
-        input: 'assets/images/inputs/0007.jpg',
-        poster: 'assets/images/renders/0007_angled_se.jpg',
+        id: 'faf62fbc',
+        label: '3D-FRONT faf62fbc',
+        glb: 'assets/models/faf62fbc.glb',
+        input: 'assets/images/inputs/faf62fbc.jpg',
+        poster: 'assets/images/renders/faf62fbc_angled_se.jpg',
         orbit: '-30deg 48deg 100%'
     },
     {
-        id: 'f36740a2',
-        label: '3D-FRONT f36740a2',
-        glb: 'assets/models/f36740a2.glb',
-        input: 'assets/images/inputs/f36740a2.jpg',
-        poster: 'assets/images/renders/f36740a2_angled_se.jpg',
+        id: 'e802c7bd',
+        label: '3D-FRONT e802c7bd',
+        glb: 'assets/models/e802c7bd.glb',
+        input: 'assets/images/inputs/e802c7bd.jpg',
+        poster: 'assets/images/renders/e802c7bd_angled_se.jpg',
+        orbit: '-30deg 48deg 100%'
+    },
+    {
+        id: 'fa21ce43',
+        label: '3D-FRONT fa21ce43',
+        glb: 'assets/models/fa21ce43.glb',
+        input: 'assets/images/inputs/fa21ce43.jpg',
+        poster: 'assets/images/renders/fa21ce43_angled_se.jpg',
         orbit: '-30deg 48deg 100%'
     }
 ];
-
 let currentModel = null;
 
 function buildViewer() {
@@ -149,20 +156,22 @@ function loadModel(m, main) {
 
 /* ---------- gallery ---------- */
 const GALLERY = [
-    { id: '0001',       set: 'floor plan', video: 'assets/videos/floor_plan/0001.mp4',       input: 'assets/images/inputs/0001.jpg' },
-    { id: '0003',       set: 'floor plan', video: 'assets/videos/floor_plan/0003.mp4',       input: 'assets/images/inputs/0003.jpg' },
-    { id: '0004',       set: 'floor plan', video: 'assets/videos/floor_plan/0004.mp4',       input: 'assets/images/inputs/0004.jpg' },
-    { id: '0005',       set: 'floor plan', video: 'assets/videos/floor_plan/0005.mp4',       input: 'assets/images/inputs/0005.jpg' },
-    { id: '0006',       set: 'floor plan', video: 'assets/videos/floor_plan/0006.mp4',       input: 'assets/images/inputs/0006.jpg' },
-    { id: '0009',       set: 'floor plan', video: 'assets/videos/floor_plan/0009.mp4',       input: 'assets/images/inputs/0009.jpg' },
-    { id: '20_0_13_3',  set: 'floor plan', video: 'assets/videos/floor_plan/20_0_13_3.mp4',  input: 'assets/images/inputs/20_0_13_3.jpg' },
-    { id: 'floor_plan', set: 'floor plan', video: 'assets/videos/floor_plan/floor_plan.mp4', input: 'assets/images/inputs/floor_plan.jpg' },
-    { id: 'f96229ee',   set: '3D-FRONT',   video: 'assets/videos/3dfront/f96229ee.mp4',      input: 'assets/images/inputs/f96229ee.jpg' },
-    { id: 'fa21ce43',   set: '3D-FRONT',   video: 'assets/videos/3dfront/fa21ce43.mp4',      input: 'assets/images/inputs/fa21ce43.jpg' },
-    { id: 'e802c7bd',   set: '3D-FRONT',   video: 'assets/videos/3dfront/e802c7bd.mp4',      input: 'assets/images/inputs/e802c7bd.jpg' },
-    { id: 'e5f11661',   set: '3D-FRONT',   video: 'assets/videos/3dfront/e5f11661.mp4',      input: 'assets/images/inputs/e5f11661.jpg' },
+    { id: '0007',         set: 'floor plan', video: 'assets/videos/floor_plan/0007.mp4',         input: 'assets/images/inputs/0007.jpg' },
+    { id: '0005',         set: 'floor plan', video: 'assets/videos/floor_plan/0005.mp4',         input: 'assets/images/inputs/0005.jpg' },
+    { id: '0009',         set: 'floor plan', video: 'assets/videos/floor_plan/0009.mp4',         input: 'assets/images/inputs/0009.jpg' },
+    { id: '20_0_13_3',    set: 'floor plan', video: 'assets/videos/floor_plan/20_0_13_3.mp4',    input: 'assets/images/inputs/20_0_13_3.jpg' },
+    { id: 'floor_plan',   set: 'floor plan', video: 'assets/videos/floor_plan/floor_plan.mp4',   input: 'assets/images/inputs/floor_plan.jpg' },
+    { id: 'floor_plan_2', set: 'floor plan', video: 'assets/videos/floor_plan/floor_plan_2.mp4', input: 'assets/images/inputs/floor_plan_2.jpg' },
+    { id: 'floor_plan_5', set: 'floor plan', video: 'assets/videos/floor_plan/floor_plan_5.mp4', input: 'assets/images/inputs/floor_plan_5.jpg' },
+    { id: 'f36740a2',     set: '3D-FRONT',   video: 'assets/videos/3dfront/f36740a2.mp4',        input: 'assets/images/inputs/f36740a2.jpg' },
+    { id: 'f96229ee',     set: '3D-FRONT',   video: 'assets/videos/3dfront/f96229ee.mp4',        input: 'assets/images/inputs/f96229ee.jpg' },
+    { id: 'e5f11661',     set: '3D-FRONT',   video: 'assets/videos/3dfront/e5f11661.mp4',        input: 'assets/images/inputs/e5f11661.jpg' },
+    { id: 'f7bb4bf9',     set: '3D-FRONT',   video: 'assets/videos/3dfront/f7bb4bf9.mp4',        input: 'assets/images/inputs/f7bb4bf9.jpg' },
+    { id: 'f32ae7af',     set: '3D-FRONT',   video: 'assets/videos/3dfront/f32ae7af.mp4',        input: 'assets/images/inputs/f32ae7af.jpg' },
+    { id: 'df7f3d31',     set: '3D-FRONT',   video: 'assets/videos/3dfront/df7f3d31.mp4',        input: 'assets/images/inputs/df7f3d31.jpg' },
+    { id: 'e525ddc0',     set: '3D-FRONT',   video: 'assets/videos/3dfront/e525ddc0.mp4',        input: 'assets/images/inputs/e525ddc0.jpg' },
+    { id: 'e6e919bb',     set: '3D-FRONT',   video: 'assets/videos/3dfront/e6e919bb.mp4',        input: 'assets/images/inputs/e6e919bb.jpg' }
 ];
-
 function buildGallery() {
     const gallery = document.getElementById('gallery');
     GALLERY.forEach(item => {
