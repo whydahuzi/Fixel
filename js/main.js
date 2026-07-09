@@ -183,7 +183,10 @@ function buildGallery() {
                 <video muted loop playsinline preload="none">
                     <source src="${item.video}" type="video/mp4">
                 </video>
-                <img class="input-thumb" src="${item.input}" alt="${item.id} input" loading="lazy">
+                <div class="input-thumb-frame" aria-label="Draggable zoomable input thumbnail">
+                    <img class="input-thumb" src="${item.input}" alt="${item.id} input" loading="lazy">
+                    <span class="input-thumb-resize" aria-hidden="true"></span>
+                </div>
             </div>
             <div class="gallery-caption">
                 <span>Scene ${item.id}</span>
@@ -191,7 +194,7 @@ function buildGallery() {
             </div>`;
         const media = card.querySelector('.gallery-media');
         const video = card.querySelector('video');
-        const inputThumb = card.querySelector('.input-thumb');
+        const inputThumb = card.querySelector('.input-thumb-frame');
         let hoverTimer = null;
         makeInputThumbInteractive(inputThumb, media);
 
@@ -218,16 +221,18 @@ function buildGallery() {
     });
 }
 function makeInputThumbInteractive(thumb, media) {
+    const handle = thumb.querySelector('.input-thumb-resize');
     const state = {
         x: 10,
         y: 10,
         scale: 1,
-        dragging: false,
+        mode: null,
         pointerId: null,
         startX: 0,
         startY: 0,
         originX: 10,
-        originY: 10
+        originY: 10,
+        originScale: 1
     };
 
     function apply() {
@@ -248,44 +253,63 @@ function makeInputThumbInteractive(thumb, media) {
         state.y = Math.min(maxY, Math.max(minY, state.y));
     }
 
-    function zoomBy(delta) {
-        state.scale = Math.min(3, Math.max(0.6, state.scale + delta));
+    function setScale(nextScale) {
+        state.scale = Math.min(3.2, Math.max(0.55, nextScale));
         clampPosition();
         apply();
     }
 
-    thumb.addEventListener('pointerdown', (event) => {
+    function startPointer(event, mode) {
         event.preventDefault();
         event.stopPropagation();
-        state.dragging = true;
+        state.mode = mode;
         state.pointerId = event.pointerId;
         state.startX = event.clientX;
         state.startY = event.clientY;
         state.originX = state.x;
         state.originY = state.y;
-        thumb.classList.add('dragging');
+        state.originScale = state.scale;
+        thumb.classList.toggle('dragging', mode === 'drag');
+        thumb.classList.toggle('resizing', mode === 'resize');
         thumb.setPointerCapture(event.pointerId);
+    }
+
+    thumb.addEventListener('pointerdown', (event) => {
+        startPointer(event, 'drag');
+    });
+
+    handle.addEventListener('pointerdown', (event) => {
+        startPointer(event, 'resize');
     });
 
     thumb.addEventListener('pointermove', (event) => {
-        if (!state.dragging || event.pointerId !== state.pointerId) return;
+        if (!state.mode || event.pointerId !== state.pointerId) return;
         event.preventDefault();
         event.stopPropagation();
+
+        if (state.mode === 'resize') {
+            const dx = event.clientX - state.startX;
+            const dy = event.clientY - state.startY;
+            const distance = Math.max(dx, dy);
+            setScale(state.originScale + distance / 140);
+            return;
+        }
+
         state.x = state.originX + event.clientX - state.startX;
         state.y = state.originY + event.clientY - state.startY;
         clampPosition();
         apply();
     });
 
-    function endDrag(event) {
+    function endPointer(event) {
         if (event.pointerId !== state.pointerId) return;
-        state.dragging = false;
+        state.mode = null;
         state.pointerId = null;
-        thumb.classList.remove('dragging');
+        thumb.classList.remove('dragging', 'resizing');
     }
 
-    thumb.addEventListener('pointerup', endDrag);
-    thumb.addEventListener('pointercancel', endDrag);
+    thumb.addEventListener('pointerup', endPointer);
+    thumb.addEventListener('pointercancel', endPointer);
     thumb.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -294,13 +318,13 @@ function makeInputThumbInteractive(thumb, media) {
     thumb.addEventListener('dblclick', (event) => {
         event.preventDefault();
         event.stopPropagation();
-        zoomBy(state.scale < 1.8 ? 0.35 : -0.6);
+        setScale(state.scale < 1.8 ? state.scale + 0.45 : 1);
     });
 
     thumb.addEventListener('wheel', (event) => {
         event.preventDefault();
         event.stopPropagation();
-        zoomBy(event.deltaY < 0 ? 0.12 : -0.12);
+        setScale(state.scale + (event.deltaY < 0 ? 0.16 : -0.16));
     }, { passive: false });
 
     apply();
