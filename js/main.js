@@ -191,7 +191,9 @@ function buildGallery() {
             </div>`;
         const media = card.querySelector('.gallery-media');
         const video = card.querySelector('video');
+        const inputThumb = card.querySelector('.input-thumb');
         let hoverTimer = null;
+        makeInputThumbInteractive(inputThumb, media);
 
         media.addEventListener('mouseenter', () => {
             hoverTimer = setTimeout(() => {
@@ -215,5 +217,91 @@ function buildGallery() {
         gallery.appendChild(card);
     });
 }
+function makeInputThumbInteractive(thumb, media) {
+    const state = {
+        x: 10,
+        y: 10,
+        scale: 1,
+        dragging: false,
+        pointerId: null,
+        startX: 0,
+        startY: 0,
+        originX: 10,
+        originY: 10
+    };
 
+    function apply() {
+        thumb.style.left = `${state.x}px`;
+        thumb.style.top = `${state.y}px`;
+        thumb.style.transform = `scale(${state.scale.toFixed(3)})`;
+    }
 
+    function clampPosition() {
+        const mediaRect = media.getBoundingClientRect();
+        const thumbRect = thumb.getBoundingClientRect();
+        const margin = 8;
+        const minX = -thumbRect.width + margin;
+        const minY = -thumbRect.height + margin;
+        const maxX = mediaRect.width - margin;
+        const maxY = mediaRect.height - margin;
+        state.x = Math.min(maxX, Math.max(minX, state.x));
+        state.y = Math.min(maxY, Math.max(minY, state.y));
+    }
+
+    function zoomBy(delta) {
+        state.scale = Math.min(3, Math.max(0.6, state.scale + delta));
+        clampPosition();
+        apply();
+    }
+
+    thumb.addEventListener('pointerdown', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        state.dragging = true;
+        state.pointerId = event.pointerId;
+        state.startX = event.clientX;
+        state.startY = event.clientY;
+        state.originX = state.x;
+        state.originY = state.y;
+        thumb.classList.add('dragging');
+        thumb.setPointerCapture(event.pointerId);
+    });
+
+    thumb.addEventListener('pointermove', (event) => {
+        if (!state.dragging || event.pointerId !== state.pointerId) return;
+        event.preventDefault();
+        event.stopPropagation();
+        state.x = state.originX + event.clientX - state.startX;
+        state.y = state.originY + event.clientY - state.startY;
+        clampPosition();
+        apply();
+    });
+
+    function endDrag(event) {
+        if (event.pointerId !== state.pointerId) return;
+        state.dragging = false;
+        state.pointerId = null;
+        thumb.classList.remove('dragging');
+    }
+
+    thumb.addEventListener('pointerup', endDrag);
+    thumb.addEventListener('pointercancel', endDrag);
+    thumb.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+    });
+
+    thumb.addEventListener('dblclick', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        zoomBy(state.scale < 1.8 ? 0.35 : -0.6);
+    });
+
+    thumb.addEventListener('wheel', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        zoomBy(event.deltaY < 0 ? 0.12 : -0.12);
+    }, { passive: false });
+
+    apply();
+}

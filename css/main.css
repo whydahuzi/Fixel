@@ -339,9 +339,20 @@ img, video { max-width: 100%; display: block; }
     width: 34%;
     border-radius: 6px;
     border: 1px solid rgba(255,255,255,0.25);
-    z-index: 3;
+    z-index: 4;
     background: #17171a;
     box-shadow: 0 4px 14px rgba(0,0,0,0.5);
+    cursor: grab;
+    max-width: none;
+    touch-action: none;
+    transform-origin: center center;
+    user-select: none;
+    transition: box-shadow .15s, border-color .15s;
+}
+.gallery-media img.input-thumb.dragging {
+    cursor: grabbing;
+    border-color: var(--accent);
+    box-shadow: 0 8px 24px rgba(0,0,0,0.62);
 }
 .gallery-media video, .gallery-media img.result-view {
     position: absolute; inset: 0;
