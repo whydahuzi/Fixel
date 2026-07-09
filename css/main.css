@@ -280,16 +280,25 @@ img, video { max-width: 100%; display: block; }
 .viewer-main {
     flex: 1;
     min-height: 560px;
-    background: var(--bg-card);
+    background: #0d0d10;
     border-radius: 14px;
     overflow: hidden;
     position: relative;
+    border: 1px solid rgba(238,200,142,0.12);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.03), 0 24px 70px rgba(0,0,0,0.45);
 }
 .viewer-main model-viewer {
     width: 100%; height: 100%;
     min-height: 560px;
     --poster-color: transparent;
-    background: radial-gradient(ellipse at center, #2a2a30 0%, #131315 75%);
+    position: relative;
+    z-index: 1;
+    background:
+        radial-gradient(circle at 50% 45%, rgba(238,200,142,0.18), transparent 28%),
+        linear-gradient(rgba(255,255,255,0.035) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,0.035) 1px, transparent 1px),
+        radial-gradient(ellipse at center, #25252b 0%, #101014 76%);
+    background-size: auto, 42px 42px, 42px 42px, auto;
 }
 .viewer-load {
     position: absolute; inset: 0;
@@ -315,6 +324,49 @@ img, video { max-width: 100%; display: block; }
 .viewer-load-btn svg { width: 18px; height: 18px; fill: currentColor; }
 .viewer-load-note { color: rgba(255,255,255,0.85); font-size: 13px; }
 
+.viewer-glow {
+    position: absolute;
+    inset: -25%;
+    background:
+        radial-gradient(circle at 25% 30%, rgba(96,165,250,0.16), transparent 22%),
+        radial-gradient(circle at 80% 70%, rgba(238,200,142,0.14), transparent 25%);
+    pointer-events: none;
+    animation: viewerDrift 9s ease-in-out infinite alternate;
+    z-index: 0;
+}
+@keyframes viewerDrift {
+    from { transform: translate3d(-2%, -1%, 0) scale(1); }
+    to { transform: translate3d(2%, 1%, 0) scale(1.04); }
+}
+.viewer-controls {
+    position: absolute;
+    right: 14px;
+    top: 14px;
+    z-index: 6;
+    display: flex;
+    gap: 7px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: calc(100% - 28px);
+}
+.viewer-controls button {
+    border: 1px solid rgba(255,255,255,0.16);
+    background: rgba(20,20,24,0.72);
+    color: rgba(255,255,255,0.86);
+    border-radius: 999px;
+    padding: 7px 12px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    backdrop-filter: blur(8px);
+    transition: background .15s, color .15s, border-color .15s;
+}
+.viewer-controls button:hover,
+.viewer-controls button.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #17171a;
+}
 .progress-bar-wrap {
     position: absolute; left: 0; right: 0; top: 0; height: 3px;
     background: rgba(255,255,255,0.08); z-index: 5;
@@ -465,4 +517,5 @@ img, video { max-width: 100%; display: block; }
     .viewer-side { flex: none; flex-direction: row; align-items: center; }
     .viewer-side img { width: 50%; }
     .viewer-main, .viewer-main model-viewer { min-height: 420px; }
+    .viewer-controls { left: 12px; right: 12px; justify-content: center; }
 }

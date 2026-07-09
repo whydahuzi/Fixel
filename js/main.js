@@ -43,12 +43,12 @@ const MODELS = [
         orbit: '-30deg 48deg 100%'
     },
     {
-        id: 'e802c7bd',
-        label: '3D-FRONT e802c7bd',
-        glb: 'assets/models/e802c7bd.glb',
-        input: 'assets/images/inputs/e802c7bd.jpg',
-        poster: 'assets/images/renders/e802c7bd_angled_se.jpg',
-        orbit: '-30deg 48deg 100%'
+        id: 'e6e919bb',
+        label: '3D-FRONT e6e919bb',
+        glb: 'assets/models/e6e919bb.glb',
+        input: 'assets/images/inputs/e6e919bb.jpg',
+        poster: 'assets/images/renders/e6e919bb_angled_se.jpg',
+        orbit: '-35deg 58deg 105%'
     },
     {
         id: 'fa21ce43',
@@ -125,21 +125,38 @@ function loadModel(m, main) {
         return;
     }
     main.innerHTML = `
+        <div class="viewer-glow"></div>
         <div class="progress-bar-wrap"><div class="progress-bar" id="mvProgress"></div></div>
+        <div class="viewer-controls" aria-label="3D viewer controls">
+            <button type="button" data-view="reset">Reset</button>
+            <button type="button" data-view="top">Top</button>
+            <button type="button" data-view="iso">Iso</button>
+            <button type="button" data-view="front">Front</button>
+            <button type="button" data-view="spin">Spin</button>
+        </div>
         <model-viewer
             src="${m.glb}"
             camera-controls
+            auto-rotate
+            auto-rotate-delay="800"
+            rotation-per-second="22deg"
             camera-orbit="${m.orbit}"
-            max-camera-orbit="auto 88deg auto"
+            min-camera-orbit="auto 0deg 8%"
+            max-camera-orbit="auto 178deg 650%"
+            min-field-of-view="8deg"
+            max-field-of-view="95deg"
+            interpolation-decay="95"
             interaction-prompt="none"
-            exposure="1.05"
-            shadow-intensity="0.7"
+            exposure="1.12"
+            shadow-intensity="0.95"
             shadow-softness="0.9"
             tone-mapping="neutral"
-            touch-action="pan-y">
+            touch-action="none">
         </model-viewer>`;
     const mv = main.querySelector('model-viewer');
     const bar = main.querySelector('#mvProgress');
+    const controls = main.querySelector('.viewer-controls');
+    bindViewerControls(mv, m, controls);
     mv.addEventListener('progress', (e) => {
         bar.style.width = (e.detail.totalProgress * 100).toFixed(1) + '%';
         if (e.detail.totalProgress >= 1) {
@@ -170,7 +187,7 @@ const GALLERY = [
     { id: 'f32ae7af',     set: '3D-FRONT',   video: 'assets/videos/3dfront/f32ae7af.mp4',        input: 'assets/images/inputs/f32ae7af.jpg' },
     { id: 'df7f3d31',     set: '3D-FRONT',   video: 'assets/videos/3dfront/df7f3d31.mp4',        input: 'assets/images/inputs/df7f3d31.jpg' },
     { id: 'e525ddc0',     set: '3D-FRONT',   video: 'assets/videos/3dfront/e525ddc0.mp4',        input: 'assets/images/inputs/e525ddc0.jpg' },
-    { id: 'e6e919bb',     set: '3D-FRONT',   video: 'assets/videos/3dfront/e6e919bb.mp4',        input: 'assets/images/inputs/e6e919bb.jpg' }
+    { id: 'e802c7bd',     set: '3D-FRONT',   video: 'assets/videos/3dfront/e802c7bd.mp4',        input: 'assets/images/inputs/e802c7bd.jpg' }
 ];
 function buildGallery() {
     const gallery = document.getElementById('gallery');
@@ -328,4 +345,30 @@ function makeInputThumbInteractive(thumb, media) {
     }, { passive: false });
 
     apply();
+}
+function bindViewerControls(mv, model, controls) {
+    controls.addEventListener('click', (event) => {
+        const button = event.target.closest('button[data-view]');
+        if (!button) return;
+        const view = button.dataset.view;
+        if (view === 'spin') {
+            mv.toggleAttribute('auto-rotate');
+            button.classList.toggle('active', mv.hasAttribute('auto-rotate'));
+            return;
+        }
+
+        mv.removeAttribute('auto-rotate');
+        controls.querySelector('[data-view="spin"]')?.classList.remove('active');
+        const orbit = {
+            reset: model.orbit,
+            top: '0deg 0deg 115%',
+            iso: '-35deg 58deg 105%',
+            front: '0deg 82deg 120%'
+        }[view];
+        if (!orbit) return;
+        mv.cameraOrbit = orbit;
+        mv.fieldOfView = view === 'top' ? '28deg' : '35deg';
+        mv.jumpCameraToGoal();
+    });
+    controls.querySelector('[data-view="spin"]')?.classList.add('active');
 }
