@@ -1,0 +1,15 @@
+.deps/
+.venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+/runs/
+/inputs/
+/outputs/
+/checkpoints/
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+.DS_Store
