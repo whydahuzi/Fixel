@@ -1,0 +1,4 @@
+# Install a matching Torch/torchvision pair for your CUDA version first.
+transformers>=5,<6
+opencv-python-headless
+Pillow
