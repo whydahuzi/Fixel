@@ -1,0 +1,2522 @@
+diff --git a/trellis2/models/__init__.py b/trellis2/models/__init__.py
+index d4fed03..33747bd 100644
+--- a/trellis2/models/__init__.py
++++ b/trellis2/models/__init__.py
+@@ -5,7 +5,7 @@ __attributes = {
+     'SparseStructureEncoder': 'sparse_structure_vae',
+     'SparseStructureDecoder': 'sparse_structure_vae',
+     'SparseStructureFlowModel': 'sparse_structure_flow',
+-    
++    'SparseStructureFlowModel_parallel_attn': 'sparse_structure_flow_parallel_attn',
+     # SLat Generation
+     'SLatFlowModel': 'structured_latent_flow',
+     'ElasticSLatFlowModel': 'structured_latent_flow',
+@@ -35,7 +35,7 @@ def __getattr__(name):
+     return globals()[name]
+ 
+ 
+-def from_pretrained(path: str, **kwargs):
++def from_pretrained(path: str, use_parallel= False,**kwargs):
+     """
+     Load a model from a pretrained checkpoint.
+ 
+@@ -62,8 +62,12 @@ def from_pretrained(path: str, **kwargs):
+ 
+     with open(config_file, 'r') as f:
+         config = json.load(f)
+-    model = __getattr__(config['name'])(**config['args'], **kwargs)
+-    model.load_state_dict(load_file(model_file), strict=False)
++    if not use_parallel:
++        model = __getattr__(config['name'])(**config['args'], **kwargs)
++        model.load_state_dict(load_file(model_file), strict=False)
++    else :
++        model = __getattr__("SparseStructureFlowModel_parallel_attn")(**config['args'], **kwargs)
++        model.load_state_dict(load_file(model_file), strict=False)
+ 
+     return model
+ 
+@@ -73,6 +77,6 @@ if __name__ == '__main__':
+     from .sparse_structure_vae import SparseStructureEncoder, SparseStructureDecoder
+     from .sparse_structure_flow import SparseStructureFlowModel
+     from .structured_latent_flow import SLatFlowModel, ElasticSLatFlowModel
+-        
++    from .sparse_structure_flow_parallel_attn import SparseStructureFlowModel_parallel_attn
+     from .sc_vaes.sparse_unet_vae import SparseUnetVaeEncoder, SparseUnetVaeDecoder
+     from .sc_vaes.fdg_vae import FlexiDualGridVaeEncoder, FlexiDualGridVaeDecoder
+diff --git a/trellis2/models/sparse_structure_flow.py b/trellis2/models/sparse_structure_flow.py
+index 6c97665..7aae084 100644
+--- a/trellis2/models/sparse_structure_flow.py
++++ b/trellis2/models/sparse_structure_flow.py
+@@ -1,5 +1,6 @@
+ from typing import *
+ from functools import partial
++from ..modules.utils import convert_module_to_f16, convert_module_to_f32
+ import torch
+ import torch.nn as nn
+ import torch.nn.functional as F
+@@ -73,6 +74,7 @@ class SparseStructureFlowModel(nn.Module):
+         initialization: str = 'vanilla',
+         qk_rms_norm: bool = False,
+         qk_rms_norm_cross: bool = False,
++        use_fp16:  bool = False,
+         **kwargs
+     ):
+         super().__init__()
+@@ -91,6 +93,7 @@ class SparseStructureFlowModel(nn.Module):
+         self.qk_rms_norm = qk_rms_norm
+         self.qk_rms_norm_cross = qk_rms_norm_cross
+         self.dtype = str_to_dtype(dtype)
++        self.use_fp16 = use_fp16
+ 
+         self.t_embedder = TimestepEmbedder(model_channels)
+         if share_mod:
+@@ -110,7 +113,7 @@ class SparseStructureFlowModel(nn.Module):
+             coords = torch.meshgrid(*[torch.arange(res, device=self.device) for res in [resolution] * 3], indexing='ij')
+             coords = torch.stack(coords, dim=-1).reshape(-1, 3)
+             rope_phases = pos_embedder(coords)
+-            self.register_buffer("rope_phases", rope_phases)
++            self.register_buffer("rope_phases", rope_phases, persistent=False)
+             
+         if pe_mode != "rope":
+             self.rope_phases = None
+@@ -139,6 +142,40 @@ class SparseStructureFlowModel(nn.Module):
+         self.initialize_weights()
+         self.convert_to(self.dtype)
+ 
++
++    def convert_to_fp16(self) -> None:
++        """
++        Convert the torso of the model to float16.
++        """
++        self.use_fp16 = True
++        self.dtype = torch.float16
++        # self.t_embedder.apply(convert_module_to_f16)
++        # if self.share_mod:
++        #     self.adaLN_modulation.apply(convert_module_to_f16)
++        self.input_layer.apply(convert_module_to_f16)
++        # self.out_layer.apply(convert_module_to_f16)
++        self.blocks.apply(convert_module_to_f16)
++        # if self.pe_mode == "ape":
++        #     self.pos_emb = self.pos_emb.type(torch.float16)
++
++    def convert_to_fp32(self) -> None:
++        """
++        Convert the torso of the model to float32.
++        """
++        self.use_fp16 = False
++        self.dtype = torch.float32
++        # self.t_embedder.apply(convert_module_to_f32)
++        # if self.share_mod:
++        #     self.adaLN_modulation.apply(convert_module_to_f32)
++        # self.input_layer.apply(convert_module_to_f32)
++        # self.out_layer.apply(convert_module_to_f32)
++        self.blocks.apply(convert_module_to_f32)
++        # if self.pe_mode == "ape":
++        #     self.pos_emb = self.pos_emb.type(torch.float32)
++
++
++
++
+     @property
+     def device(self) -> torch.device:
+         """
+@@ -226,7 +263,6 @@ class SparseStructureFlowModel(nn.Module):
+                 f"Input shape mismatch, got {x.shape}, expected {[x.shape[0], self.in_channels, *[self.resolution] * 3]}"
+ 
+         h = x.view(*x.shape[:2], -1).permute(0, 2, 1).contiguous()
+-
+         h = self.input_layer(h)
+         if self.pe_mode == "ape":
+             h = h + self.pos_emb[None]
+diff --git a/trellis2/models/sparse_structure_flow_parallel_attn.py b/trellis2/models/sparse_structure_flow_parallel_attn.py
+new file mode 100644
+index 0000000..2cf5c27
+--- /dev/null
++++ b/trellis2/models/sparse_structure_flow_parallel_attn.py
+@@ -0,0 +1,285 @@
++from typing import *
++from functools import partial
++from ..modules.utils import convert_module_to_f16, convert_module_to_f32
++import torch
++import torch.nn as nn
++import torch.nn.functional as F
++import numpy as np
++from ..modules.utils import convert_module_to, manual_cast, str_to_dtype
++from ..modules.transformer import AbsolutePositionEmbedder, ModulatedTransformerCrossBlock, ModulatedTransformerParallelCrossBlock
++from ..modules.attention import RotaryPositionEmbedder
++
++
++class TimestepEmbedder(nn.Module):
++    """
++    Embeds scalar timesteps into vector representations.
++    """
++    def __init__(self, hidden_size, frequency_embedding_size=256):
++        super().__init__()
++        self.mlp = nn.Sequential(
++            nn.Linear(frequency_embedding_size, hidden_size, bias=True),
++            nn.SiLU(),
++            nn.Linear(hidden_size, hidden_size, bias=True),
++        )
++        self.frequency_embedding_size = frequency_embedding_size
++
++    @staticmethod
++    def timestep_embedding(t, dim, max_period=10000):
++        """
++        Create sinusoidal timestep embeddings.
++
++        Args:
++            t: a 1-D Tensor of N indices, one per batch element.
++                These may be fractional.
++            dim: the dimension of the output.
++            max_period: controls the minimum frequency of the embeddings.
++
++        Returns:
++            an (N, D) Tensor of positional embeddings.
++        """
++        # https://github.com/openai/glide-text2im/blob/main/glide_text2im/nn.py
++        half = dim // 2
++        freqs = torch.exp(
++            -np.log(max_period) * torch.arange(start=0, end=half, dtype=torch.float32) / half
++        ).to(device=t.device)
++        args = t[:, None].float() * freqs[None]
++        embedding = torch.cat([torch.cos(args), torch.sin(args)], dim=-1)
++        if dim % 2:
++            embedding = torch.cat([embedding, torch.zeros_like(embedding[:, :1])], dim=-1)
++        return embedding
++
++    def forward(self, t):
++        t_freq = self.timestep_embedding(t, self.frequency_embedding_size)
++        t_emb = self.mlp(t_freq)
++        return t_emb
++
++
++class SparseStructureFlowModel_parallel_attn(nn.Module):
++    def __init__(
++        self,
++        resolution: int,
++        in_channels: int,
++        model_channels: int,
++        cond_channels: int,
++        out_channels: int,
++        num_blocks: int,
++        num_heads: Optional[int] = None,
++        num_head_channels: Optional[int] = 64,
++        mlp_ratio: float = 4,
++        pe_mode: Literal["ape", "rope"] = "ape",
++        rope_freq: Tuple[float, float] = (1.0, 10000.0),
++        dtype: str = 'float32',
++        use_checkpoint: bool = False,
++        share_mod: bool = False,
++        initialization: str = 'vanilla',
++        qk_rms_norm: bool = False,
++        qk_rms_norm_cross: bool = False,
++        use_fp16:  bool = False,
++        **kwargs
++    ):
++        super().__init__()
++        self.resolution = resolution
++        self.in_channels = in_channels
++        self.model_channels = model_channels
++        self.cond_channels = cond_channels
++        self.out_channels = out_channels
++        self.num_blocks = num_blocks
++        self.num_heads = num_heads or model_channels // num_head_channels
++        self.mlp_ratio = mlp_ratio
++        self.pe_mode = pe_mode
++        self.use_checkpoint = use_checkpoint
++        self.share_mod = share_mod
++        self.initialization = initialization
++        self.qk_rms_norm = qk_rms_norm
++        self.qk_rms_norm_cross = qk_rms_norm_cross
++        self.dtype = str_to_dtype(dtype)
++        self.use_fp16 = use_fp16
++
++        self.t_embedder = TimestepEmbedder(model_channels)
++        if share_mod:
++            self.adaLN_modulation = nn.Sequential(
++                nn.SiLU(),
++                nn.Linear(model_channels, 6 * model_channels, bias=True)
++            )
++
++        if pe_mode == "ape":
++            pos_embedder = AbsolutePositionEmbedder(model_channels, 3)
++            coords = torch.meshgrid(*[torch.arange(res, device=self.device) for res in [resolution] * 3], indexing='ij')
++            coords = torch.stack(coords, dim=-1).reshape(-1, 3)
++            pos_emb = pos_embedder(coords)
++            self.register_buffer("pos_emb", pos_emb)
++        elif pe_mode == "rope":
++            pos_embedder = RotaryPositionEmbedder(self.model_channels // self.num_heads, 3)
++            coords = torch.meshgrid(*[torch.arange(res, device=self.device) for res in [resolution] * 3], indexing='ij')
++            coords = torch.stack(coords, dim=-1).reshape(-1, 3)
++            rope_phases = pos_embedder(coords)
++            self.register_buffer("rope_phases", rope_phases, persistent=False)
++
++        if pe_mode != "rope":
++            self.rope_phases = None
++
++        self.input_layer = nn.Linear(in_channels, model_channels)
++
++        self.blocks = nn.ModuleList([
++            ModulatedTransformerParallelCrossBlock(
++                model_channels,
++                cond_channels,
++                num_heads=self.num_heads,
++                mlp_ratio=self.mlp_ratio,
++                attn_mode='full',
++                use_checkpoint=self.use_checkpoint,
++                use_rope=(pe_mode == "rope"),
++                rope_freq=rope_freq,
++                share_mod=share_mod,
++                qk_rms_norm=self.qk_rms_norm,
++                qk_rms_norm_cross=self.qk_rms_norm_cross,
++            )
++            for _ in range(num_blocks)
++        ])
++
++        self.out_layer = nn.Linear(model_channels, out_channels)
++
++        self.initialize_weights()
++        self.convert_to(self.dtype)
++
++
++    def convert_to_fp16(self) -> None:
++        """
++        Convert the torso of the model to float16.
++        """
++        self.use_fp16 = True
++        self.dtype = torch.float16
++        # self.t_embedder.apply(convert_module_to_f16)
++        # if self.share_mod:
++        #     self.adaLN_modulation.apply(convert_module_to_f16)
++        self.input_layer.apply(convert_module_to_f16)
++        # self.out_layer.apply(convert_module_to_f16)
++        self.blocks.apply(convert_module_to_f16)
++        # if self.pe_mode == "ape":
++        #     self.pos_emb = self.pos_emb.type(torch.float16)
++
++    def convert_to_fp32(self) -> None:
++        """
++        Convert the torso of the model to float32.
++        """
++        self.use_fp16 = False
++        self.dtype = torch.float32
++        # self.t_embedder.apply(convert_module_to_f32)
++        # if self.share_mod:
++        #     self.adaLN_modulation.apply(convert_module_to_f32)
++        # self.input_layer.apply(convert_module_to_f32)
++        # self.out_layer.apply(convert_module_to_f32)
++        self.blocks.apply(convert_module_to_f32)
++        # if self.pe_mode == "ape":
++        #     self.pos_emb = self.pos_emb.type(torch.float32)
++
++
++
++
++    @property
++    def device(self) -> torch.device:
++        """
++        Return the device of the model.
++        """
++        return next(self.parameters()).device
++
++    def convert_to(self, dtype: torch.dtype) -> None:
++        """
++        Convert the torso of the model to the specified dtype.
++        """
++        self.dtype = dtype
++        self.blocks.apply(partial(convert_module_to, dtype=dtype))
++
++    def initialize_weights(self) -> None:
++        if self.initialization == 'vanilla':
++            # Initialize transformer layers:
++            def _basic_init(module):
++                if isinstance(module, nn.Linear):
++                    torch.nn.init.xavier_uniform_(module.weight)
++                    if module.bias is not None:
++                        nn.init.constant_(module.bias, 0)
++            self.apply(_basic_init)
++
++            # Initialize timestep embedding MLP:
++            nn.init.normal_(self.t_embedder.mlp[0].weight, std=0.02)
++            nn.init.normal_(self.t_embedder.mlp[2].weight, std=0.02)
++
++            # Zero-out adaLN modulation layers in DiT blocks:
++            if self.share_mod:
++                nn.init.constant_(self.adaLN_modulation[-1].weight, 0)
++                nn.init.constant_(self.adaLN_modulation[-1].bias, 0)
++            else:
++                for block in self.blocks:
++                    nn.init.constant_(block.adaLN_modulation[-1].weight, 0)
++                    nn.init.constant_(block.adaLN_modulation[-1].bias, 0)
++
++            # Zero-out output layers:
++            nn.init.constant_(self.out_layer.weight, 0)
++            nn.init.constant_(self.out_layer.bias, 0)
++
++        elif self.initialization == 'scaled':
++            # Initialize transformer layers:
++            def _basic_init(module):
++                if isinstance(module, nn.Linear):
++                    torch.nn.init.normal_(module.weight, std=np.sqrt(2.0 / (5.0 * self.model_channels)))
++                    if module.bias is not None:
++                        nn.init.constant_(module.bias, 0)
++            self.apply(_basic_init)
++
++            # Scaled init for to_out and ffn2
++            def _scaled_init(module):
++                if isinstance(module, nn.Linear):
++                    torch.nn.init.normal_(module.weight, std=1.0 / np.sqrt(5 * self.num_blocks * self.model_channels))
++                    if module.bias is not None:
++                        nn.init.constant_(module.bias, 0)
++            for block in self.blocks:
++                block.self_attn.to_out.apply(_scaled_init)
++                block.cross_attn.to_out.apply(_scaled_init)
++                block.cross_attn_iso.to_out.apply(_scaled_init)
++                block.mlp.mlp[2].apply(_scaled_init)
++
++            # Initialize input layer to make the initial representation have variance 1
++            nn.init.normal_(self.input_layer.weight, std=1.0 / np.sqrt(self.in_channels))
++            nn.init.zeros_(self.input_layer.bias)
++
++            # Initialize timestep embedding MLP:
++            nn.init.normal_(self.t_embedder.mlp[0].weight, std=0.02)
++            nn.init.normal_(self.t_embedder.mlp[2].weight, std=0.02)
++
++            # Zero-out adaLN modulation layers in DiT blocks:
++            if self.share_mod:
++                nn.init.constant_(self.adaLN_modulation[-1].weight, 0)
++                nn.init.constant_(self.adaLN_modulation[-1].bias, 0)
++            else:
++                for block in self.blocks:
++                    nn.init.constant_(block.adaLN_modulation[-1].weight, 0)
++                    nn.init.constant_(block.adaLN_modulation[-1].bias, 0)
++
++            # Zero-out output layers:
++            nn.init.constant_(self.out_layer.weight, 0)
++            nn.init.constant_(self.out_layer.bias, 0)
++
++    def forward(self, x: torch.Tensor, t: torch.Tensor, cond: torch.Tensor,cond_parallel: torch.Tensor) -> torch.Tensor:
++        assert [*x.shape] == [x.shape[0], self.in_channels, *[self.resolution] * 3], \
++                f"Input shape mismatch, got {x.shape}, expected {[x.shape[0], self.in_channels, *[self.resolution] * 3]}"
++
++        h = x.view(*x.shape[:2], -1).permute(0, 2, 1).contiguous()
++        h = self.input_layer(h)
++        if self.pe_mode == "ape":
++            h = h + self.pos_emb[None]
++        t_emb = self.t_embedder(t)
++        if self.share_mod:
++            t_emb = self.adaLN_modulation(t_emb)
++        t_emb = manual_cast(t_emb, self.dtype)
++        h = manual_cast(h, self.dtype)
++        cond = manual_cast(cond, self.dtype)
++        cond_parallel = manual_cast(cond_parallel, self.dtype)
++        for block in self.blocks:
++            h = block(h, t_emb, cond,cond_parallel, self.rope_phases)
++        h = manual_cast(h, x.dtype)
++        h = F.layer_norm(h, h.shape[-1:])
++        h = self.out_layer(h)
++
++        h = h.permute(0, 2, 1).view(h.shape[0], h.shape[2], *[self.resolution] * 3).contiguous()
++
++        return h
+diff --git a/trellis2/modules/image_feature_extractor.py b/trellis2/modules/image_feature_extractor.py
+index c3cb515..680688e 100644
+--- a/trellis2/modules/image_feature_extractor.py
++++ b/trellis2/modules/image_feature_extractor.py
+@@ -83,7 +83,10 @@ class DinoV3FeatureExtractor:
+         hidden_states = self.model.embeddings(image, bool_masked_pos=None)
+         position_embeddings = self.model.rope_embeddings(image)
+ 
+-        for i, layer_module in enumerate(self.model.layer):
++        layers = getattr(self.model, "layer", None)
++        if layers is None:
++            layers = self.model.model.layer
++        for layer_module in layers:
+             hidden_states = layer_module(
+                 hidden_states,
+                 position_embeddings=position_embeddings,
+diff --git a/trellis2/modules/transformer/modulated.py b/trellis2/modules/transformer/modulated.py
+index 0d71e58..90798b5 100644
+--- a/trellis2/modules/transformer/modulated.py
++++ b/trellis2/modules/transformer/modulated.py
+@@ -162,4 +162,100 @@ class ModulatedTransformerCrossBlock(nn.Module):
+             return torch.utils.checkpoint.checkpoint(self._forward, x, mod, context, phases, use_reentrant=False)
+         else:
+             return self._forward(x, mod, context, phases)
++
++class ModulatedTransformerParallelCrossBlock(nn.Module):
++    """
++    Transformer cross-attention block (MSA + MCA + FFN) with adaptive layer norm conditioning.
++    """
++    def __init__(
++        self,
++        channels: int,
++        ctx_channels: int,
++        num_heads: int,
++        mlp_ratio: float = 4.0,
++        attn_mode: Literal["full", "windowed"] = "full",
++        window_size: Optional[int] = None,
++        shift_window: Optional[Tuple[int, int, int]] = None,
++        use_checkpoint: bool = False,
++        use_rope: bool = False,
++        rope_freq: Tuple[int, int] = (1.0, 10000.0),
++        qk_rms_norm: bool = False,
++        qk_rms_norm_cross: bool = False,
++        qkv_bias: bool = True,
++        share_mod: bool = False,
++    ):
++        super().__init__()
++        self.use_checkpoint = use_checkpoint
++        self.share_mod = share_mod
++        self.norm1 = LayerNorm32(channels, elementwise_affine=False, eps=1e-6)
++        self.norm2 = LayerNorm32(channels, elementwise_affine=True, eps=1e-6)
++        self.norm3 = LayerNorm32(channels, elementwise_affine=False, eps=1e-6)
++        self.self_attn = MultiHeadAttention(
++            channels,
++            num_heads=num_heads,
++            type="self",
++            attn_mode=attn_mode,
++            window_size=window_size,
++            shift_window=shift_window,
++            qkv_bias=qkv_bias,
++            use_rope=use_rope,
++            rope_freq=rope_freq,
++            qk_rms_norm=qk_rms_norm,
++        )
++        self.cross_attn = MultiHeadAttention(
++            channels,
++            ctx_channels=ctx_channels,
++            num_heads=num_heads,
++            type="cross",
++            attn_mode="full",
++            qkv_bias=qkv_bias,
++            qk_rms_norm=qk_rms_norm_cross,
++        )
++        self.cross_attn_iso = MultiHeadAttention(
++            channels,
++            ctx_channels=ctx_channels,
++            num_heads=num_heads,
++            type="cross",
++            attn_mode="full",
++            qkv_bias=qkv_bias,
++            qk_rms_norm=qk_rms_norm_cross,
++        )
++
++        self.mlp = FeedForwardNet(
++            channels,
++            mlp_ratio=mlp_ratio,
++        )
++        if not share_mod:
++            self.adaLN_modulation = nn.Sequential(
++                nn.SiLU(),
++                nn.Linear(channels, 6 * channels, bias=True)
++            )
++        else:
++            self.modulation = nn.Parameter(torch.randn(6 * channels) / channels ** 0.5)
++
++    def _forward(self, x: torch.Tensor, mod: torch.Tensor, context: torch.Tensor, context_parallel: torch.Tensor, phases: Optional[torch.Tensor] = None) -> torch.Tensor:
++        if self.share_mod:
++            shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = (self.modulation + mod).type(mod.dtype).chunk(6, dim=1)
++        else:
++            shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaLN_modulation(mod).chunk(6, dim=1)
++        h = self.norm1(x)
++        h = h * (1 + scale_msa.unsqueeze(1)) + shift_msa.unsqueeze(1)
++        h = self.self_attn(h, phases=phases)
++        h = h * gate_msa.unsqueeze(1)
++        x = x + h
++        h = self.norm2(x)
++        h = self.cross_attn(h, context)+self.cross_attn_iso(h, context_parallel)
++        x = x + h
++        h = self.norm3(x)
++        h = h * (1 + scale_mlp.unsqueeze(1)) + shift_mlp.unsqueeze(1)
++        h = self.mlp(h)
++        h = h * gate_mlp.unsqueeze(1)
++        x = x + h
++        return x
++
++    def forward(self, x: torch.Tensor, mod: torch.Tensor, context: torch.Tensor,context_parallel: torch.Tensor, phases: Optional[torch.Tensor] = None) -> torch.Tensor:
++        if self.use_checkpoint:
++            return torch.utils.checkpoint.checkpoint(self._forward, x, mod, context,context_parallel, phases, use_reentrant=False)
++        else:
++            return self._forward(x, mod, context, context_parallel, phases)
+         
+\ No newline at end of file
+diff --git a/trellis2/pipelines/base.py b/trellis2/pipelines/base.py
+index 331e1ed..0a1e5b5 100644
+--- a/trellis2/pipelines/base.py
++++ b/trellis2/pipelines/base.py
+@@ -19,7 +19,7 @@ class Pipeline:
+             model.eval()
+ 
+     @classmethod
+-    def from_pretrained(cls, path: str, config_file: str = "pipeline.json") -> "Pipeline":
++    def from_pretrained(cls, path: str, config_file: str = "pipeline.json",ckpt_parallel_path=None) -> "Pipeline":
+         """
+         Load a pretrained model.
+         """
+@@ -38,7 +38,21 @@ class Pipeline:
+ 
+         _models = {}
+         for k, v in args['models'].items():
+-            if hasattr(cls, 'model_names_to_load') and k not in cls.model_names_to_load:
++            if hasattr(cls, 'model_names_to_load') and k =='sparse_structure_flow_model':
++                if 'sparse_structure_flow_model_parallel' in cls.model_names_to_load:
++                    flow_model = models.from_pretrained(f"{path}/{v}",use_parallel=True)
++                    delta_sd = torch.load(ckpt_parallel_path, map_location="cpu")
++                    missing, unexpected = flow_model.load_state_dict(delta_sd, strict=False)
++                    print("missing:", len(missing), "unexpected:", len(unexpected))
++                    flow_model.eval()
++                    _models['sparse_structure_flow_model'] = flow_model
++                    continue
++                elif 'sparse_structure_flow_model_lora_parallel' in cls.model_names_to_load:
++                    flow_model = models.from_pretrained(f"{path}/{v}",use_parallel=True)
++                    flow_model.eval()
++                    _models['sparse_structure_flow_model'] = flow_model
++                    continue
++            elif hasattr(cls, 'model_names_to_load') and k not in cls.model_names_to_load:
+                 continue
+             try:
+                 _models[k] = models.from_pretrained(f"{path}/{v}")
+diff --git a/trellis2/pipelines/samplers/flow_euler.py b/trellis2/pipelines/samplers/flow_euler.py
+index 5ff72b8..2bf7574 100644
+--- a/trellis2/pipelines/samplers/flow_euler.py
++++ b/trellis2/pipelines/samplers/flow_euler.py
+@@ -41,12 +41,15 @@ class FlowEulerSampler(Sampler):
+     def _xstart_to_pred(self, x_t, t, x_0):
+         return ((1 - self.sigma_min) * x_t - x_0) / (self.sigma_min + (1 - self.sigma_min) * t)
+ 
+-    def _inference_model(self, model, x_t, t, cond=None, **kwargs):
++    def _inference_model(self, model, x_t, t, cond=None,cond_iso=None, **kwargs):
+         t = torch.tensor([1000 * t] * x_t.shape[0], device=x_t.device, dtype=torch.float32)
+-        return model(x_t, t, cond, **kwargs)
++        if cond_iso ==None:
++            return model(x_t, t, cond, **kwargs)
++        else:
++            return model(x_t, t, cond,cond_parallel=cond_iso, **kwargs)
+ 
+-    def _get_model_prediction(self, model, x_t, t, cond=None, **kwargs):
+-        pred_v = self._inference_model(model, x_t, t, cond, **kwargs)
++    def _get_model_prediction(self, model, x_t, t, cond=None,cond_iso=None, **kwargs):
++        pred_v = self._inference_model(model, x_t, t, cond,cond_iso=cond_iso, **kwargs)
+         pred_x_0, pred_eps = self._v_to_xstart_eps(x_t=x_t, t=t, v=pred_v)
+         return pred_x_0, pred_eps, pred_v
+ 
+@@ -58,6 +61,7 @@ class FlowEulerSampler(Sampler):
+         t: float,
+         t_prev: float,
+         cond: Optional[Any] = None,
++        cond_iso = None,
+         **kwargs
+     ):
+         """
+@@ -76,7 +80,7 @@ class FlowEulerSampler(Sampler):
+             - 'pred_x_prev': x_{t-1}.
+             - 'pred_x_0': a prediction of x_0.
+         """
+-        pred_x_0, pred_eps, pred_v = self._get_model_prediction(model, x_t, t, cond, **kwargs)
++        pred_x_0, pred_eps, pred_v = self._get_model_prediction(model, x_t, t, cond,cond_iso=cond_iso, **kwargs)
+         pred_x_prev = x_t - (t - t_prev) * pred_v
+         return edict({"pred_x_prev": pred_x_prev, "pred_x_0": pred_x_0})
+ 
+@@ -89,6 +93,7 @@ class FlowEulerSampler(Sampler):
+         steps: int = 50,
+         rescale_t: float = 1.0,
+         verbose: bool = True,
++        cond_iso = None,
+         tqdm_desc: str = "Sampling",
+         **kwargs
+     ):
+@@ -118,7 +123,7 @@ class FlowEulerSampler(Sampler):
+         t_pairs = list((t_seq[i], t_seq[i + 1]) for i in range(steps))
+         ret = edict({"samples": None, "pred_x_t": [], "pred_x_0": []})
+         for t, t_prev in tqdm(t_pairs, desc=tqdm_desc, disable=not verbose):
+-            out = self.sample_once(model, sample, t, t_prev, cond, **kwargs)
++            out = self.sample_once(model, sample, t, t_prev, cond, cond_iso=cond_iso,**kwargs)
+             sample = out.pred_x_prev
+             ret.pred_x_t.append(out.pred_x_prev)
+             ret.pred_x_0.append(out.pred_x_0)
+@@ -141,6 +146,7 @@ class FlowEulerCfgSampler(ClassifierFreeGuidanceSamplerMixin, FlowEulerSampler):
+         rescale_t: float = 1.0,
+         guidance_strength: float = 3.0,
+         verbose: bool = True,
++        cond_iso=None,
+         **kwargs
+     ):
+         """
+@@ -163,7 +169,7 @@ class FlowEulerCfgSampler(ClassifierFreeGuidanceSamplerMixin, FlowEulerSampler):
+             - 'pred_x_t': a list of prediction of x_t.
+             - 'pred_x_0': a list of prediction of x_0.
+         """
+-        return super().sample(model, noise, cond, steps, rescale_t, verbose, neg_cond=neg_cond, guidance_strength=guidance_strength, **kwargs)
++        return super().sample(model, noise, cond, steps, rescale_t, verbose, neg_cond=neg_cond, guidance_strength=guidance_strength, cond_iso=cond_iso,**kwargs)
+ 
+ 
+ class FlowEulerGuidanceIntervalSampler(GuidanceIntervalSamplerMixin, ClassifierFreeGuidanceSamplerMixin, FlowEulerSampler):
+@@ -182,6 +188,7 @@ class FlowEulerGuidanceIntervalSampler(GuidanceIntervalSamplerMixin, ClassifierF
+         guidance_strength: float = 3.0,
+         guidance_interval: Tuple[float, float] = (0.0, 1.0),
+         verbose: bool = True,
++        cond_iso = None,
+         **kwargs
+     ):
+         """
+@@ -205,4 +212,4 @@ class FlowEulerGuidanceIntervalSampler(GuidanceIntervalSamplerMixin, ClassifierF
+             - 'pred_x_t': a list of prediction of x_t.
+             - 'pred_x_0': a list of prediction of x_0.
+         """
+-        return super().sample(model, noise, cond, steps, rescale_t, verbose, neg_cond=neg_cond, guidance_strength=guidance_strength, guidance_interval=guidance_interval, **kwargs)
++        return super().sample(model, noise, cond, steps, rescale_t, verbose, neg_cond=neg_cond, guidance_strength=guidance_strength, guidance_interval=guidance_interval, cond_iso=cond_iso,**kwargs)
+diff --git a/trellis2/pipelines/trellis2_image_to_3d_lora_parallel_cross_attn.py b/trellis2/pipelines/trellis2_image_to_3d_lora_parallel_cross_attn.py
+new file mode 100644
+index 0000000..4321381
+--- /dev/null
++++ b/trellis2/pipelines/trellis2_image_to_3d_lora_parallel_cross_attn.py
+@@ -0,0 +1,938 @@
++import os
++from typing import *
++from contextlib import contextmanager
++
++import torch
++import torch.nn as nn
++import numpy as np
++from PIL import Image
++from .base import Pipeline
++from . import samplers, rembg
++from ..modules.sparse import SparseTensor
++from ..modules import image_feature_extractor
++from ..representations import Mesh, MeshWithVoxel
++from peft import PeftModel
++
++
++def _save_coords_to_ply(coords: torch.Tensor, ply_path: str) -> None:
++    """
++    Save sparse coords tensor to ASCII PLY.
++    Expected coords shape: [N, 4], columns are [batch_idx, x, y, z].
++    """
++    if coords.ndim != 2 or coords.shape[1] != 4:
++        raise ValueError(f"Expected coords with shape [N,4], got {tuple(coords.shape)}")
++
++    xyz = coords[:, 1:4].detach().cpu().float().numpy()
++    os.makedirs(os.path.dirname(ply_path), exist_ok=True)
++
++    with open(ply_path, 'w', encoding='utf-8') as f:
++        f.write('ply\n')
++        f.write('format ascii 1.0\n')
++        f.write(f'element vertex {xyz.shape[0]}\n')
++        f.write('property float x\n')
++        f.write('property float y\n')
++        f.write('property float z\n')
++        f.write('end_header\n')
++        for p in xyz:
++            f.write(f'{float(p[0])} {float(p[1])} {float(p[2])}\n')
++
++
++def _save_vertices_to_ply(vertices: Union[torch.Tensor, np.ndarray], ply_path: str) -> None:
++    """
++    Save mesh vertices to ASCII PLY point cloud.
++    Expected vertices shape: [N, 3].
++    """
++    if isinstance(vertices, torch.Tensor):
++        xyz = vertices.detach().cpu().float().numpy()
++    else:
++        xyz = np.asarray(vertices, dtype=np.float32)
++
++    if xyz.ndim != 2 or xyz.shape[1] != 3:
++        raise ValueError(f"Expected vertices with shape [N,3], got {tuple(xyz.shape)}")
++
++    os.makedirs(os.path.dirname(ply_path), exist_ok=True)
++
++    with open(ply_path, 'w', encoding='utf-8') as f:
++        f.write('ply\n')
++        f.write('format ascii 1.0\n')
++        f.write(f'element vertex {xyz.shape[0]}\n')
++        f.write('property float x\n')
++        f.write('property float y\n')
++        f.write('property float z\n')
++        f.write('end_header\n')
++        for p in xyz:
++            f.write(f'{float(p[0])} {float(p[1])} {float(p[2])}\n')
++
++
++class Trellis2ImageTo3DPipeline(Pipeline):
++    """
++    Pipeline for inferring Trellis2 image-to-3D models.
++
++    Args:
++        models (dict[str, nn.Module]): The models to use in the pipeline.
++        sparse_structure_sampler (samplers.Sampler): The sampler for the sparse structure.
++        shape_slat_sampler (samplers.Sampler): The sampler for the structured latent.
++        tex_slat_sampler (samplers.Sampler): The sampler for the texture latent.
++        sparse_structure_sampler_params (dict): The parameters for the sparse structure sampler.
++        shape_slat_sampler_params (dict): The parameters for the structured latent sampler.
++        tex_slat_sampler_params (dict): The parameters for the texture latent sampler.
++        shape_slat_normalization (dict): The normalization parameters for the structured latent.
++        tex_slat_normalization (dict): The normalization parameters for the texture latent.
++        image_cond_model (Callable): The image conditioning model.
++        rembg_model (Callable): The model for removing background.
++        low_vram (bool): Whether to use low-VRAM mode.
++    """
++    model_names_to_load = [
++        'sparse_structure_flow_model_lora_parallel',
++        'sparse_structure_decoder',
++        'shape_slat_flow_model_512',
++        'shape_slat_flow_model_1024',
++        'shape_slat_decoder',
++        'tex_slat_flow_model_512',
++        'tex_slat_flow_model_1024',
++        'tex_slat_decoder',
++    ]
++
++    def __init__(
++        self,
++        models: dict[str, nn.Module] = None,
++        sparse_structure_sampler: samplers.Sampler = None,
++        shape_slat_sampler: samplers.Sampler = None,
++        tex_slat_sampler: samplers.Sampler = None,
++        sparse_structure_sampler_params: dict = None,
++        shape_slat_sampler_params: dict = None,
++        tex_slat_sampler_params: dict = None,
++        shape_slat_normalization: dict = None,
++        tex_slat_normalization: dict = None,
++        image_cond_model: Callable = None,
++        rembg_model: Callable = None,
++        low_vram: bool = True,
++        default_pipeline_type: str = '1024_cascade',
++    ):
++        if models is None:
++            return
++        super().__init__(models)
++        self.sparse_structure_sampler = sparse_structure_sampler
++        self.shape_slat_sampler = shape_slat_sampler
++        self.tex_slat_sampler = tex_slat_sampler
++        self.sparse_structure_sampler_params = sparse_structure_sampler_params
++        self.shape_slat_sampler_params = shape_slat_sampler_params
++        self.tex_slat_sampler_params = tex_slat_sampler_params
++        self.shape_slat_normalization = shape_slat_normalization
++        self.tex_slat_normalization = tex_slat_normalization
++        self.image_cond_model = image_cond_model
++        self.rembg_model = rembg_model
++        self.low_vram = low_vram
++        self.default_pipeline_type = default_pipeline_type
++        self.pbr_attr_layout = {
++            'base_color': slice(0, 3),
++            'metallic': slice(3, 4),
++            'roughness': slice(4, 5),
++            'alpha': slice(5, 6),
++        }
++        self._device = 'cpu'
++
++    @classmethod
++    def from_pretrained(cls, path: str, config_file: str = "pipeline.json",ckpt_parallel_path=None) -> "Trellis2ImageTo3DPipeline":
++        """
++        Load a pretrained model.
++
++        Args:
++            path (str): The path to the model. Can be either local path or a Hugging Face repository.
++        """
++        pipeline = super().from_pretrained(path, config_file, ckpt_parallel_path)
++        args = pipeline._pretrained_args
++
++        pipeline.sparse_structure_sampler = getattr(samplers, args['sparse_structure_sampler']['name'])(**args['sparse_structure_sampler']['args'])
++        pipeline.sparse_structure_sampler_params = args['sparse_structure_sampler']['params']
++
++        pipeline.shape_slat_sampler = getattr(samplers, args['shape_slat_sampler']['name'])(**args['shape_slat_sampler']['args'])
++        pipeline.shape_slat_sampler_params = args['shape_slat_sampler']['params']
++
++        pipeline.tex_slat_sampler = getattr(samplers, args['tex_slat_sampler']['name'])(**args['tex_slat_sampler']['args'])
++        pipeline.tex_slat_sampler_params = args['tex_slat_sampler']['params']
++
++        pipeline.shape_slat_normalization = args['shape_slat_normalization']
++        pipeline.tex_slat_normalization = args['tex_slat_normalization']
++
++        pipeline.image_cond_model = getattr(image_feature_extractor, args['image_cond_model']['name'])(**args['image_cond_model']['args'])
++        pipeline.rembg_model = getattr(rembg, args['rembg_model']['name'])(**args['rembg_model']['args'])
++
++        pipeline.low_vram = args.get('low_vram', True)
++        pipeline.default_pipeline_type = args.get('default_pipeline_type', '1024_cascade')
++        pipeline.pbr_attr_layout = {
++            'base_color': slice(0, 3),
++            'metallic': slice(3, 4),
++            'roughness': slice(4, 5),
++            'alpha': slice(5, 6),
++        }
++        pipeline._device = 'cpu'
++
++        return pipeline
++
++    def to(self, device: torch.device) -> None:
++        self._device = device
++        if not self.low_vram:
++            super().to(device)
++            self.image_cond_model.to(device)
++            if self.rembg_model is not None:
++                self.rembg_model.to(device)
++
++    def preprocess_image(self, input: Image.Image) -> Image.Image:
++        """
++        Preprocess the input image.
++        """
++        # if has alpha channel, use it directly; otherwise, remove background
++        has_alpha = False
++        if input.mode == 'RGBA':
++            alpha = np.array(input)[:, :, 3]
++            if not np.all(alpha == 255):
++                has_alpha = True
++        max_size = max(input.size)
++        scale = min(1, 1024 / max_size)
++        if scale < 1:
++            input = input.resize((int(input.width * scale), int(input.height * scale)), Image.Resampling.LANCZOS)
++        if has_alpha:
++            output = input
++        else:
++            input = input.convert('RGB')
++            if self.low_vram:
++                self.rembg_model.to(self.device)
++            output = self.rembg_model(input)
++            if self.low_vram:
++                self.rembg_model.cpu()
++        output_np = np.array(output)
++        alpha = output_np[:, :, 3]
++        bbox = np.argwhere(alpha > 0.8 * 255)
++        bbox = np.min(bbox[:, 1]), np.min(bbox[:, 0]), np.max(bbox[:, 1]), np.max(bbox[:, 0])
++        center = (bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2
++        size = max(bbox[2] - bbox[0], bbox[3] - bbox[1])
++        size = int(size * 1)
++        bbox = center[0] - size // 2, center[1] - size // 2, center[0] + size // 2, center[1] + size // 2
++        output = output.crop(bbox)  # type: ignore
++        output = np.array(output).astype(np.float32) / 255
++        output = output[:, :, :3] * output[:, :, 3:4]
++        output = Image.fromarray((output * 255).astype(np.uint8))
++        return output
++
++    # def preprocess_image(self, input: Image.Image) -> Image.Image:
++    #     """
++    #     Preprocess the input image.
++    #     """
++    #     max_size = max(input.size)
++    #     scale = min(1, 1024 / max_size)
++    #     output = input
++    #     if scale < 1:
++    #         input = input.resize((int(input.width * scale), int(input.height * scale)), Image.Resampling.LANCZOS)
++    #     output_np = np.array(output)
++    #     # crop outer black/white borders
++    #     if output_np.ndim == 3:
++    #         rgb = output_np[:, :, :3]
++    #         black_thr = 8
++    #         white_thr = 247
++    #         is_black = np.all(rgb <= black_thr, axis=2)
++    #         is_white = np.all(rgb >= white_thr, axis=2)
++    #         border_bg = is_black | is_white
++    #         if output_np.shape[2] == 4:
++    #             alpha = output_np[:, :, 3]
++    #             border_bg = border_bg | (alpha == 0)
++    #         fg = ~border_bg
++    #         if np.any(fg):
++    #             ys, xs = np.where(fg)
++    #             y1, y2 = ys.min(), ys.max() + 1
++    #             x1, x2 = xs.min(), xs.max() + 1
++    #             output = output.crop((x1, y1, x2, y2))
++    #     # alpha = output_np[:, :, 3]
++    #     # bbox = np.argwhere(alpha > 0.8 * 255)
++    #     # bbox = np.min(bbox[:, 1]), np.min(bbox[:, 0]), np.max(bbox[:, 1]), np.max(bbox[:, 0])
++    #     # center = (bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2
++    #     # size = max(bbox[2] - bbox[0], bbox[3] - bbox[1])
++    #     # size = int(size * 1)
++    #     # bbox = center[0] - size // 2, center[1] - size // 2, center[0] + size // 2, center[1] + size // 2
++    #     # output = output.crop(bbox)  # type: ignore
++    #     output = np.array(output).astype(np.float32) / 255
++    #     # output = output[:, :, :3] * output[:, :, 3:4]
++    #     output = Image.fromarray((output * 255).astype(np.uint8))
++
++    #     return output
++
++    def get_cond(self, image: Union[torch.Tensor, list[Image.Image]], resolution: int, include_neg_cond: bool = True) -> dict:
++        """
++        Get the conditioning information for the model.
++
++        Args:
++            image (Union[torch.Tensor, list[Image.Image]]): The image prompts.
++
++        Returns:
++            dict: The conditioning information
++        """
++        self.image_cond_model.image_size = resolution
++        if self.low_vram:
++            self.image_cond_model.to(self.device)
++        cond = self.image_cond_model(image)
++        if self.low_vram:
++            self.image_cond_model.cpu()
++        if not include_neg_cond:
++            return {'cond': cond}
++        neg_cond = torch.zeros_like(cond)
++        return {
++            'cond': cond,
++            'neg_cond': neg_cond,
++        }
++
++    def get_cond_iso(self, image: Union[torch.Tensor, list[Image.Image]], resolution: int, include_neg_cond: bool = True) -> dict:
++        """
++        Get the conditioning information for the model.
++
++        Args:
++            image (Union[torch.Tensor, list[Image.Image]]): The image prompts.
++
++        Returns:
++            dict: The conditioning information
++        """
++        self.image_cond_model.image_size = resolution
++        if self.low_vram:
++            self.image_cond_model.to(self.device)
++        cond = self.image_cond_model(image)
++        if self.low_vram:
++            self.image_cond_model.cpu()
++        return {'cond_iso': cond}
++
++    def sample_sparse_structure(
++        self,
++        ckpt_dir,
++        ckpt_parallel_path,
++        cond: dict,
++        cond_iso: dict,
++        resolution: int,
++        num_samples: int = 1,
++        sampler_params: dict = {},
++    ) -> torch.Tensor:
++        """
++        Sample sparse structures with the given conditioning.
++
++        Args:
++            cond (dict): The conditioning information.
++            resolution (int): The resolution of the sparse structure.
++            num_samples (int): The number of samples to generate.
++            sampler_params (dict): Additional parameters for the sampler.
++        """
++        # Sample sparse structure latent
++        flow_model = self.models['sparse_structure_flow_model']
++        reso = flow_model.resolution
++        in_channels = flow_model.in_channels
++        noise = torch.randn(num_samples, in_channels, reso, reso, reso).to(self.device)
++        sampler_params = {**self.sparse_structure_sampler_params, **sampler_params}
++        flow_model = PeftModel.from_pretrained(flow_model, str(ckpt_dir))
++        try:
++            weights = torch.load(ckpt_parallel_path, map_location="cpu", weights_only=True)
++            flow_model.load_state_dict(weights, strict=False)
++            if self.low_vram:
++                flow_model.to(self.device)
++            z_s = self.sparse_structure_sampler.sample(
++                flow_model,
++                noise,
++                **cond,
++                **sampler_params,
++                **cond_iso,
++                verbose=True,
++                tqdm_desc="Sampling sparse structure",
++            ).samples
++        finally:
++            if self.low_vram:
++                flow_model.cpu()
++            flow_model.unload()
++
++        # Decode sparse structure latent
++        decoder = self.models['sparse_structure_decoder']
++        if self.low_vram:
++            decoder.to(self.device)
++        decoded = decoder(z_s)>0
++        print(f"decoded.shape:{decoded.shape}")#([1, 1, 64, 64, 64])
++
++
++        vox = decoded[0, 0] > 0  # [64,64,64] bool
++        idx = torch.argwhere(vox)  # [N,3], 列是 (z, y, x)
++        if idx.numel() == 0:
++            print("没有非零体素")
++        else:
++            zmin, ymin, xmin = idx.min(dim=0).values.tolist()
++            zmax, ymax, xmax = idx.max(dim=0).values.tolist()
++            # 常用两种 box 表示：
++            # 1) 闭区间 [min, max]
++            box_closed = (zmin, ymin, xmin, zmax, ymax, xmax)
++            # 2) 半开区间 [min, max+1)（更适合切片）
++            box_half_open = (zmin, ymin, xmin, zmax + 1, ymax + 1, xmax + 1)
++            print("closed box:", box_closed)
++            print("half-open box:", box_half_open)
++
++
++        if self.low_vram:
++            decoder.cpu()
++        if resolution != decoded.shape[2]:
++            ratio = decoded.shape[2] // resolution
++            decoded = torch.nn.functional.max_pool3d(decoded.float(), ratio, ratio, 0) > 0.5
++        coords = torch.argwhere(decoded)[:, [0, 2, 3, 4]].int()
++        print(f"coords.shape:{coords.shape}")#([N, 4])
++
++        # _save_coords_to_ply(coords, ply_path)
++        # print(f"saved sparse coords to: {ply_path}")
++        return coords
++
++    def sample_shape_slat(
++        self,
++        cond: dict,
++        flow_model,
++        coords: torch.Tensor,
++        sampler_params: dict = {},
++    ) -> SparseTensor:
++        """
++        Sample structured latent with the given conditioning.
++
++        Args:
++            cond (dict): The conditioning information.
++            coords (torch.Tensor): The coordinates of the sparse structure.
++            sampler_params (dict): Additional parameters for the sampler.
++        """
++        # Sample structured latent
++        noise = SparseTensor(
++            feats=torch.randn(coords.shape[0], flow_model.in_channels).to(self.device),
++            coords=coords,
++        )
++        sampler_params = {**self.shape_slat_sampler_params, **sampler_params}
++        if self.low_vram:
++            flow_model.to(self.device)
++        slat = self.shape_slat_sampler.sample(
++            flow_model,
++            noise,
++            **cond,
++            **sampler_params,
++            verbose=True,
++            tqdm_desc="Sampling shape SLat",
++        ).samples
++        if self.low_vram:
++            flow_model.cpu()
++
++        std = torch.tensor(self.shape_slat_normalization['std'])[None].to(slat.device)
++        mean = torch.tensor(self.shape_slat_normalization['mean'])[None].to(slat.device)
++        slat = slat * std + mean
++
++        return slat
++
++    def sample_shape_slat_cascade(
++        self,
++        lr_cond: dict,
++        cond: dict,
++        flow_model_lr,
++        flow_model,
++        lr_resolution: int,
++        resolution: int,
++        coords: torch.Tensor,
++        sampler_params: dict = {},
++        max_num_tokens: int = 49152,
++    ) -> SparseTensor:
++        """
++        Sample structured latent with the given conditioning.
++
++        Args:
++            cond (dict): The conditioning information.
++            coords (torch.Tensor): The coordinates of the sparse structure.
++            sampler_params (dict): Additional parameters for the sampler.
++        """
++        # LR
++        noise = SparseTensor(
++            feats=torch.randn(coords.shape[0], flow_model_lr.in_channels).to(self.device),
++            coords=coords,
++        )
++        sampler_params = {**self.shape_slat_sampler_params, **sampler_params}
++        if self.low_vram:
++            flow_model_lr.to(self.device)
++        slat = self.shape_slat_sampler.sample(
++            flow_model_lr,
++            noise,
++            **lr_cond,
++            **sampler_params,
++            verbose=True,
++            tqdm_desc="Sampling shape SLat",
++        ).samples
++        if self.low_vram:
++            flow_model_lr.cpu()
++        std = torch.tensor(self.shape_slat_normalization['std'])[None].to(slat.device)
++        mean = torch.tensor(self.shape_slat_normalization['mean'])[None].to(slat.device)
++        slat = slat * std + mean
++
++        # Upsample
++        if self.low_vram:
++            self.models['shape_slat_decoder'].to(self.device)
++            self.models['shape_slat_decoder'].low_vram = True
++        hr_coords = self.models['shape_slat_decoder'].upsample(slat, upsample_times=4)
++        if self.low_vram:
++            self.models['shape_slat_decoder'].cpu()
++            self.models['shape_slat_decoder'].low_vram = False
++        hr_resolution = resolution
++        while True:
++            quant_coords = torch.cat([
++                hr_coords[:, :1],
++                ((hr_coords[:, 1:] + 0.5) / lr_resolution * (hr_resolution // 16)).int(),
++            ], dim=1)
++            coords = quant_coords.unique(dim=0)
++            num_tokens = coords.shape[0]
++            if num_tokens < max_num_tokens or hr_resolution == 1024:
++                if hr_resolution != resolution:
++                    print(f"Due to the limited number of tokens, the resolution is reduced to {hr_resolution}.")
++                break
++            hr_resolution -= 128
++
++        # Sample structured latent
++        noise = SparseTensor(
++            feats=torch.randn(coords.shape[0], flow_model.in_channels).to(self.device),
++            coords=coords,
++        )
++        sampler_params = {**self.shape_slat_sampler_params, **sampler_params}
++        if self.low_vram:
++            flow_model.to(self.device)
++        slat = self.shape_slat_sampler.sample(
++            flow_model,
++            noise,
++            **cond,
++            **sampler_params,
++            verbose=True,
++            tqdm_desc="Sampling shape SLat",
++        ).samples
++        if self.low_vram:
++            flow_model.cpu()
++
++        std = torch.tensor(self.shape_slat_normalization['std'])[None].to(slat.device)
++        mean = torch.tensor(self.shape_slat_normalization['mean'])[None].to(slat.device)
++        slat = slat * std + mean
++
++        return slat, hr_resolution
++
++    def decode_shape_slat(
++        self,
++        slat: SparseTensor,
++        resolution: int,
++    ) -> Tuple[List[Mesh], List[SparseTensor]]:
++        """
++        Decode the structured latent.
++
++        Args:
++            slat (SparseTensor): The structured latent.
++
++        Returns:
++            List[Mesh]: The decoded meshes.
++            List[SparseTensor]: The decoded substructures.
++        """
++        self.models['shape_slat_decoder'].set_resolution(resolution)
++        if self.low_vram:
++            self.models['shape_slat_decoder'].to(self.device)
++            self.models['shape_slat_decoder'].low_vram = True
++        ret = self.models['shape_slat_decoder'](slat, return_subs=True)
++        if self.low_vram:
++            self.models['shape_slat_decoder'].cpu()
++            self.models['shape_slat_decoder'].low_vram = False
++        return ret
++
++    def sample_tex_slat(
++        self,
++        cond: dict,
++        flow_model,
++        shape_slat: SparseTensor,
++        sampler_params: dict = {},
++    ) -> SparseTensor:
++        """
++        Sample structured latent with the given conditioning.
++
++        Args:
++            cond (dict): The conditioning information.
++            shape_slat (SparseTensor): The structured latent for shape
++            sampler_params (dict): Additional parameters for the sampler.
++        """
++        # Sample structured latent
++        std = torch.tensor(self.shape_slat_normalization['std'])[None].to(shape_slat.device)
++        mean = torch.tensor(self.shape_slat_normalization['mean'])[None].to(shape_slat.device)
++        shape_slat = (shape_slat - mean) / std
++
++        in_channels = flow_model.in_channels if isinstance(flow_model, nn.Module) else flow_model[0].in_channels
++        noise = shape_slat.replace(feats=torch.randn(shape_slat.coords.shape[0], in_channels - shape_slat.feats.shape[1]).to(self.device))
++        sampler_params = {**self.tex_slat_sampler_params, **sampler_params}
++        if self.low_vram:
++            flow_model.to(self.device)
++        slat = self.tex_slat_sampler.sample(
++            flow_model,
++            noise,
++            concat_cond=shape_slat,
++            **cond,
++            **sampler_params,
++            verbose=True,
++            tqdm_desc="Sampling texture SLat",
++        ).samples
++        if self.low_vram:
++            flow_model.cpu()
++
++        std = torch.tensor(self.tex_slat_normalization['std'])[None].to(slat.device)
++        mean = torch.tensor(self.tex_slat_normalization['mean'])[None].to(slat.device)
++        slat = slat * std + mean
++
++        return slat
++
++    def decode_tex_slat(
++        self,
++        slat: SparseTensor,
++        subs: List[SparseTensor],
++    ) -> SparseTensor:
++        """
++        Decode the structured latent.
++
++        Args:
++            slat (SparseTensor): The structured latent.
++
++        Returns:
++            SparseTensor: The decoded texture voxels
++        """
++        if self.low_vram:
++            self.models['tex_slat_decoder'].to(self.device)
++        ret = self.models['tex_slat_decoder'](slat, guide_subs=subs) * 0.5 + 0.5
++        if self.low_vram:
++            self.models['tex_slat_decoder'].cpu()
++        return ret
++
++    @torch.no_grad()
++    def decode_latent(
++        self,
++        shape_slat: SparseTensor,
++        tex_slat: SparseTensor,
++        resolution: int,
++    ) -> List[MeshWithVoxel]:
++        """
++        Decode the latent codes.
++
++        Args:
++            shape_slat (SparseTensor): The structured latent for shape.
++            tex_slat (SparseTensor): The structured latent for texture.
++            resolution (int): The resolution of the output.
++        """
++        meshes, subs = self.decode_shape_slat(shape_slat, resolution)
++        tex_voxels = self.decode_tex_slat(tex_slat, subs)
++        out_mesh = []
++        for m, v in zip(meshes, tex_voxels):
++            m.fill_holes()
++            # vertex_ply_path = os.path.join(
++
++            #     f'{np.random.randint(100000)}_mesh_vertices_{len(out_mesh)}.ply'
++            # )
++            # _save_vertices_to_ply(m.vertices, vertex_ply_path)
++            # print(f"saved mesh vertices to: {vertex_ply_path}")
++            out_mesh.append(
++                MeshWithVoxel(
++                    m.vertices, m.faces,
++                    origin = [-0.5, -0.5, -0.5],
++                    voxel_size = 1 / resolution,
++                    coords = v.coords[:, 1:],
++                    attrs = v.feats,
++                    voxel_shape = torch.Size([*v.shape, *v.spatial_shape]),
++                    layout=self.pbr_attr_layout
++                )
++            )
++        return out_mesh
++
++    @torch.no_grad()
++    def run(
++        self,
++        lora_ckpt,
++        ckpt_parallel_path,
++        image: Image.Image,
++        image_iso:Image.Image,
++        num_samples: int = 1,
++        seed: int = 42,
++        sparse_structure_sampler_params: dict = {},
++        shape_slat_sampler_params: dict = {},
++        tex_slat_sampler_params: dict = {},
++        preprocess_image: bool = True,
++        return_latent: bool = False,
++        pipeline_type: Optional[str] = None,
++        max_num_tokens: int = 49152,
++    ) -> List[MeshWithVoxel]:
++        """
++        Run the pipeline.
++
++        Args:
++            image (Image.Image): The image prompt.
++            num_samples (int): The number of samples to generate.
++            seed (int): The random seed.
++            sparse_structure_sampler_params (dict): Additional parameters for the sparse structure sampler.
++            shape_slat_sampler_params (dict): Additional parameters for the shape SLat sampler.
++            tex_slat_sampler_params (dict): Additional parameters for the texture SLat sampler.
++            preprocess_image (bool): Whether to preprocess the image.
++            return_latent (bool): Whether to return the latent codes.
++            pipeline_type (str): The type of the pipeline. Options: '512', '1024', '1024_cascade', '1536_cascade'.
++            max_num_tokens (int): The maximum number of tokens to use.
++        """
++        # Check pipeline type
++        pipeline_type = pipeline_type or self.default_pipeline_type
++        print('Running pipeline type:', pipeline_type)
++        if pipeline_type == '512':
++            assert 'shape_slat_flow_model_512' in self.models, "No 512 resolution shape SLat flow model found."
++            assert 'tex_slat_flow_model_512' in self.models, "No 512 resolution texture SLat flow model found."
++        elif pipeline_type == '1024':
++            assert 'shape_slat_flow_model_1024' in self.models, "No 1024 resolution shape SLat flow model found."
++            assert 'tex_slat_flow_model_1024' in self.models, "No 1024 resolution texture SLat flow model found."
++        elif pipeline_type == '1024_cascade':
++            assert 'shape_slat_flow_model_512' in self.models, "No 512 resolution shape SLat flow model found."
++            assert 'shape_slat_flow_model_1024' in self.models, "No 1024 resolution shape SLat flow model found."
++            assert 'tex_slat_flow_model_1024' in self.models, "No 1024 resolution texture SLat flow model found."
++        elif pipeline_type == '1536_cascade':
++            assert 'shape_slat_flow_model_512' in self.models, "No 512 resolution shape SLat flow model found."
++            assert 'shape_slat_flow_model_1024' in self.models, "No 1024 resolution shape SLat flow model found."
++            assert 'tex_slat_flow_model_1024' in self.models, "No 1024 resolution texture SLat flow model found."
++        else:
++            raise ValueError(f"Invalid pipeline type: {pipeline_type}")
++
++        if preprocess_image:
++            image = self.preprocess_image(image)
++            image_iso = self.preprocess_image(image_iso)
++        torch.manual_seed(seed)
++        cond_512 = self.get_cond([image], 512)
++        cond_512_iso = self.get_cond_iso([image_iso], 512)
++        cond_1024 = self.get_cond([image], 1024) if pipeline_type != '512' else None
++
++        ss_res = {'512': 32, '1024': 64, '1024_cascade': 32, '1536_cascade': 32}[pipeline_type]
++        coords = self.sample_sparse_structure(
++            lora_ckpt,ckpt_parallel_path,cond_512,cond_512_iso, ss_res,
++            num_samples, sparse_structure_sampler_params
++        )
++        if pipeline_type == '512':
++            shape_slat = self.sample_shape_slat(
++                cond_512, self.models['shape_slat_flow_model_512'],
++                coords, shape_slat_sampler_params
++            )
++            tex_slat = self.sample_tex_slat(
++                cond_512, self.models['tex_slat_flow_model_512'],
++                shape_slat, tex_slat_sampler_params
++            )
++            res = 512
++        elif pipeline_type == '1024':
++            shape_slat = self.sample_shape_slat(
++                cond_1024, self.models['shape_slat_flow_model_1024'],
++                coords, shape_slat_sampler_params
++            )
++            tex_slat = self.sample_tex_slat(
++                cond_1024, self.models['tex_slat_flow_model_1024'],
++                shape_slat, tex_slat_sampler_params
++            )
++            res = 1024
++        elif pipeline_type == '1024_cascade':
++            shape_slat, res = self.sample_shape_slat_cascade(
++                cond_512, cond_1024,
++                self.models['shape_slat_flow_model_512'], self.models['shape_slat_flow_model_1024'],
++                512, 1024,
++                coords, shape_slat_sampler_params,
++                max_num_tokens
++            )
++            tex_slat = self.sample_tex_slat(
++                cond_1024, self.models['tex_slat_flow_model_1024'],
++                shape_slat, tex_slat_sampler_params
++            )
++        elif pipeline_type == '1536_cascade':
++            shape_slat, res = self.sample_shape_slat_cascade(
++                cond_512, cond_1024,
++                self.models['shape_slat_flow_model_512'], self.models['shape_slat_flow_model_1024'],
++                512, 1536,
++                coords, shape_slat_sampler_params,
++                max_num_tokens
++            )
++            tex_slat = self.sample_tex_slat(
++                cond_1024, self.models['tex_slat_flow_model_1024'],
++                shape_slat, tex_slat_sampler_params
++            )
++        torch.cuda.empty_cache()
++        out_mesh = self.decode_latent(shape_slat, tex_slat, res)
++        if return_latent:
++            return out_mesh, (shape_slat, tex_slat, res)
++        else:
++            return out_mesh
++
++    @contextmanager
++    def inject_sampler_multi_image(
++        self,
++        sampler_name: str,
++        num_images: int,
++        num_steps: int,
++        mode: Literal['stochastic', 'multidiffusion'] = 'stochastic',
++        is_cascade: bool = False,
++    ):
++        """
++        Inject a sampler with multiple images as condition.
++
++        Args:
++            sampler_name (str): The name of the sampler to inject.
++            num_images (int): The number of images to condition on.
++            num_steps (int): The number of steps to run the sampler for.
++        """
++        sampler = getattr(self, sampler_name)
++        setattr(sampler, f'_old_inference_model', sampler._inference_model)
++
++        if mode == 'stochastic':
++            if num_images > num_steps:
++                print(f"\033[93mWarning: number of conditioning images is greater than number of steps for {sampler_name}. "
++                    "This may lead to performance degradation.\033[0m")
++            if not is_cascade:
++                cond_indices = (np.arange(num_steps) % num_images).tolist()
++            else :
++                cond_indices = (np.arange(num_steps*2) % num_images).tolist()
++            def _new_inference_model(self, model, x_t, t, cond, **kwargs):
++                cond_idx = cond_indices.pop(0)
++                cond_i = cond[cond_idx:cond_idx+1]
++                return self._old_inference_model(model, x_t, t, cond=cond_i, **kwargs)
++
++        elif mode =='multidiffusion':
++            from .samplers import FlowEulerSampler
++            def _new_inference_model(self, model, x_t, t, cond, neg_cond, cfg_strength, cfg_interval, **kwargs):
++                if cfg_interval[0] <= t <= cfg_interval[1]:
++                    preds = []
++                    for i in range(len(cond)):
++                        preds.append(FlowEulerSampler._inference_model(self, model, x_t, t, cond[i:i+1], **kwargs))
++                    pred = sum(preds) / len(preds)
++                    neg_pred = FlowEulerSampler._inference_model(self, model, x_t, t, neg_cond, **kwargs)
++                    return (1 + cfg_strength) * pred - cfg_strength * neg_pred
++                else:
++                    preds = []
++                    for i in range(len(cond)):
++                        preds.append(FlowEulerSampler._inference_model(self, model, x_t, t, cond[i:i+1], **kwargs))
++                    pred = sum(preds) / len(preds)
++                    return pred
++
++        else:
++            raise ValueError(f"Unsupported mode: {mode}")
++
++        sampler._inference_model = _new_inference_model.__get__(sampler, type(sampler))
++
++        yield
++
++        sampler._inference_model = sampler._old_inference_model
++        delattr(sampler, f'_old_inference_model')
++
++
++
++    @torch.no_grad()
++    def run_multi_image(
++        self,
++        images: List[Image.Image],
++        num_samples: int = 1,
++        seed: int = 42,
++        sparse_structure_sampler_params: dict = {},
++        shape_slat_sampler_params: dict = {},
++        tex_slat_sampler_params: dict = {},
++        pipeline_type: Optional[str] = None,
++        preprocess_image: bool = True,
++        mode: Literal['stochastic', 'multidiffusion'] = 'stochastic',
++        return_latent: bool = False,
++        max_num_tokens: int = 49152,
++    ) -> List[MeshWithVoxel]:
++        """
++        Run the pipeline.
++
++        Args:
++            image (Image.Image): The image prompt.
++            num_samples (int): The number of samples to generate.
++            seed (int): The random seed.
++            sparse_structure_sampler_params (dict): Additional parameters for the sparse structure sampler.
++            shape_slat_sampler_params (dict): Additional parameters for the shape SLat sampler.
++            tex_slat_sampler_params (dict): Additional parameters for the texture SLat sampler.
++            preprocess_image (bool): Whether to preprocess the image.
++            return_latent (bool): Whether to return the latent codes.
++            pipeline_type (str): The type of the pipeline. Options: '512', '1024', '1024_cascade', '1536_cascade'.
++            max_num_tokens (int): The maximum number of tokens to use.
++        """
++        pipeline_type = pipeline_type or self.default_pipeline_type
++        if pipeline_type == '512':
++            assert 'shape_slat_flow_model_512' in self.models, "No 512 resolution shape SLat flow model found."
++            assert 'tex_slat_flow_model_512' in self.models, "No 512 resolution texture SLat flow model found."
++        elif pipeline_type == '1024':
++            assert 'shape_slat_flow_model_1024' in self.models, "No 1024 resolution shape SLat flow model found."
++            assert 'tex_slat_flow_model_1024' in self.models, "No 1024 resolution texture SLat flow model found."
++        elif pipeline_type == '1024_cascade':
++            assert 'shape_slat_flow_model_512' in self.models, "No 512 resolution shape SLat flow model found."
++            assert 'shape_slat_flow_model_1024' in self.models, "No 1024 resolution shape SLat flow model found."
++            assert 'tex_slat_flow_model_1024' in self.models, "No 1024 resolution texture SLat flow model found."
++        elif pipeline_type == '1536_cascade':
++            assert 'shape_slat_flow_model_512' in self.models, "No 512 resolution shape SLat flow model found."
++            assert 'shape_slat_flow_model_1024' in self.models, "No 1024 resolution shape SLat flow model found."
++            assert 'tex_slat_flow_model_1024' in self.models, "No 1024 resolution texture SLat flow model found."
++        else:
++            raise ValueError(f"Invalid pipeline type: {pipeline_type}")
++
++        if preprocess_image:
++            images = [self.preprocess_image(image) for image in images]
++        cond_512 = self.get_cond(images, 512)
++        cond_1024 = self.get_cond(images, 1024) if pipeline_type != '512' else None
++        ss_res = {'512': 32, '1024': 64, '1024_cascade': 32, '1536_cascade': 32}[pipeline_type]
++        cond_512['neg_cond'] = cond_512['neg_cond'][:1]
++        if cond_1024 is not None :
++            cond_1024['neg_cond'] = cond_1024['neg_cond'][:1]
++        torch.manual_seed(seed)
++        ss_steps = {**self.sparse_structure_sampler_params, **sparse_structure_sampler_params}.get('steps')
++        slat_steps = {**self.shape_slat_sampler_params, **shape_slat_sampler_params}.get('steps')
++        tex_slat_steps = {**self.tex_slat_sampler_params, **tex_slat_sampler_params}.get('steps')
++
++        with self.inject_sampler_multi_image('sparse_structure_sampler', len(images), ss_steps, mode=mode):
++            coords = self.sample_sparse_structure(cond_512, ss_res, num_samples, sparse_structure_sampler_params)
++
++        if pipeline_type == '512':
++            with self.inject_sampler_multi_image('shape_slat_sampler', len(images), slat_steps, mode=mode):
++                shape_slat = self.sample_shape_slat(
++                    cond_512, self.models['shape_slat_flow_model_512'],
++                    coords, shape_slat_sampler_params
++                )
++            with self.inject_sampler_multi_image('tex_slat_sampler', len(images), tex_slat_steps, mode=mode):
++                tex_slat = self.sample_tex_slat(
++                    cond_512, self.models['tex_slat_flow_model_512'],
++                    shape_slat, tex_slat_sampler_params
++                )
++            res = 512
++        elif pipeline_type == '1024':
++            with self.inject_sampler_multi_image('shape_slat_sampler', len(images), slat_steps, mode=mode):
++                shape_slat = self.sample_shape_slat(
++                    cond_1024, self.models['shape_slat_flow_model_1024'],
++                    coords, shape_slat_sampler_params
++                )
++            with self.inject_sampler_multi_image('tex_slat_sampler', len(images), tex_slat_steps, mode=mode):
++                tex_slat = self.sample_tex_slat(
++                    cond_1024, self.models['tex_slat_flow_model_1024'],
++                    shape_slat, tex_slat_sampler_params
++                )
++            res = 1024
++        elif pipeline_type == '1024_cascade':
++            with self.inject_sampler_multi_image('shape_slat_sampler', len(images), slat_steps, mode=mode,is_cascade=True):
++                shape_slat, res = self.sample_shape_slat_cascade(
++                    cond_512, cond_1024,
++                    self.models['shape_slat_flow_model_512'], self.models['shape_slat_flow_model_1024'],
++                    512, 1024,
++                    coords, shape_slat_sampler_params,
++                    max_num_tokens
++                )
++            with self.inject_sampler_multi_image('tex_slat_sampler', len(images), tex_slat_steps, mode=mode,is_cascade=True):
++                tex_slat = self.sample_tex_slat(
++                    cond_1024, self.models['tex_slat_flow_model_1024'],
++                    shape_slat, tex_slat_sampler_params
++                )
++        elif pipeline_type == '1536_cascade':
++            with self.inject_sampler_multi_image('shape_slat_sampler', len(images), slat_steps, mode=mode,is_cascade=True):
++                shape_slat, res = self.sample_shape_slat_cascade(
++                    cond_512, cond_1024,
++                    self.models['shape_slat_flow_model_512'], self.models['shape_slat_flow_model_1024'],
++                    512, 1536,
++                    coords, shape_slat_sampler_params,
++                    max_num_tokens
++                )
++            with self.inject_sampler_multi_image('tex_slat_sampler', len(images), tex_slat_steps, mode=mode,is_cascade=True):
++                tex_slat = self.sample_tex_slat(
++                    cond_1024, self.models['tex_slat_flow_model_1024'],
++                    shape_slat, tex_slat_sampler_params
++                )
++        torch.cuda.empty_cache()
++        out_mesh = self.decode_latent(shape_slat, tex_slat, res)
++        if return_latent:
++            return out_mesh, (shape_slat, tex_slat, res)
++        else:
++            return out_mesh
+diff --git a/trellis2/pipelines/trellis2_image_to_3d_lora_ss.py b/trellis2/pipelines/trellis2_image_to_3d_lora_ss.py
+new file mode 100644
+index 0000000..698ecbb
+--- /dev/null
++++ b/trellis2/pipelines/trellis2_image_to_3d_lora_ss.py
+@@ -0,0 +1,904 @@
++from typing import *
++from contextlib import contextmanager
++
++import torch
++import torch.nn as nn
++import numpy as np
++from PIL import Image
++from .base import Pipeline
++from . import samplers, rembg
++from ..modules.sparse import SparseTensor
++from ..modules import image_feature_extractor
++from ..representations import Mesh, MeshWithVoxel
++from peft import PeftModel
++
++
++class Trellis2ImageTo3DPipeline(Pipeline):
++    """
++    Pipeline for inferring Trellis2 image-to-3D models.
++
++    Args:
++        models (dict[str, nn.Module]): The models to use in the pipeline.
++        sparse_structure_sampler (samplers.Sampler): The sampler for the sparse structure.
++        shape_slat_sampler (samplers.Sampler): The sampler for the structured latent.
++        tex_slat_sampler (samplers.Sampler): The sampler for the texture latent.
++        sparse_structure_sampler_params (dict): The parameters for the sparse structure sampler.
++        shape_slat_sampler_params (dict): The parameters for the structured latent sampler.
++        tex_slat_sampler_params (dict): The parameters for the texture latent sampler.
++        shape_slat_normalization (dict): The normalization parameters for the structured latent.
++        tex_slat_normalization (dict): The normalization parameters for the texture latent.
++        image_cond_model (Callable): The image conditioning model.
++        rembg_model (Callable): The model for removing background.
++        low_vram (bool): Whether to use low-VRAM mode.
++    """
++    model_names_to_load = [
++        'sparse_structure_flow_model',
++        'sparse_structure_decoder',
++        'shape_slat_flow_model_512',
++        'shape_slat_flow_model_1024',
++        'shape_slat_decoder',
++        'tex_slat_flow_model_512',
++        'tex_slat_flow_model_1024',
++        'tex_slat_decoder',
++    ]
++
++    def __init__(
++        self,
++        models: dict[str, nn.Module] = None,
++        sparse_structure_sampler: samplers.Sampler = None,
++        shape_slat_sampler: samplers.Sampler = None,
++        tex_slat_sampler: samplers.Sampler = None,
++        sparse_structure_sampler_params: dict = None,
++        shape_slat_sampler_params: dict = None,
++        tex_slat_sampler_params: dict = None,
++        shape_slat_normalization: dict = None,
++        tex_slat_normalization: dict = None,
++        image_cond_model: Callable = None,
++        rembg_model: Callable = None,
++        low_vram: bool = True,
++        default_pipeline_type: str = '1024_cascade',
++    ):
++        if models is None:
++            return
++        super().__init__(models)
++        self.sparse_structure_sampler = sparse_structure_sampler
++        self.shape_slat_sampler = shape_slat_sampler
++        self.tex_slat_sampler = tex_slat_sampler
++        self.sparse_structure_sampler_params = sparse_structure_sampler_params
++        self.shape_slat_sampler_params = shape_slat_sampler_params
++        self.tex_slat_sampler_params = tex_slat_sampler_params
++        self.shape_slat_normalization = shape_slat_normalization
++        self.tex_slat_normalization = tex_slat_normalization
++        self.image_cond_model = image_cond_model
++        self.rembg_model = rembg_model
++        self.low_vram = low_vram
++        self.default_pipeline_type = default_pipeline_type
++        self.pbr_attr_layout = {
++            'base_color': slice(0, 3),
++            'metallic': slice(3, 4),
++            'roughness': slice(4, 5),
++            'alpha': slice(5, 6),
++        }
++        self._device = 'cpu'
++
++    @classmethod
++    def from_pretrained(cls, path: str, config_file: str = "pipeline.json") -> "Trellis2ImageTo3DPipeline":
++        """
++        Load a pretrained model.
++
++        Args:
++            path (str): The path to the model. Can be either local path or a Hugging Face repository.
++        """
++        pipeline = super().from_pretrained(path, config_file)
++        args = pipeline._pretrained_args
++
++        pipeline.sparse_structure_sampler = getattr(samplers, args['sparse_structure_sampler']['name'])(**args['sparse_structure_sampler']['args'])
++        pipeline.sparse_structure_sampler_params = args['sparse_structure_sampler']['params']
++
++        pipeline.shape_slat_sampler = getattr(samplers, args['shape_slat_sampler']['name'])(**args['shape_slat_sampler']['args'])
++        pipeline.shape_slat_sampler_params = args['shape_slat_sampler']['params']
++
++        pipeline.tex_slat_sampler = getattr(samplers, args['tex_slat_sampler']['name'])(**args['tex_slat_sampler']['args'])
++        pipeline.tex_slat_sampler_params = args['tex_slat_sampler']['params']
++
++        pipeline.shape_slat_normalization = args['shape_slat_normalization']
++        pipeline.tex_slat_normalization = args['tex_slat_normalization']
++
++        pipeline.image_cond_model = getattr(image_feature_extractor, args['image_cond_model']['name'])(**args['image_cond_model']['args'])
++        pipeline.rembg_model = getattr(rembg, args['rembg_model']['name'])(**args['rembg_model']['args'])
++
++        pipeline.low_vram = args.get('low_vram', True)
++        pipeline.default_pipeline_type = args.get('default_pipeline_type', '1024_cascade')
++        pipeline.pbr_attr_layout = {
++            'base_color': slice(0, 3),
++            'metallic': slice(3, 4),
++            'roughness': slice(4, 5),
++            'alpha': slice(5, 6),
++        }
++        pipeline._device = 'cpu'
++
++        return pipeline
++
++    def to(self, device: torch.device) -> None:
++        self._device = device
++        if not self.low_vram:
++            super().to(device)
++            self.image_cond_model.to(device)
++            if self.rembg_model is not None:
++                self.rembg_model.to(device)
++
++    def preprocess_image(self, input: Image.Image) -> Image.Image:
++        """
++        Preprocess the input image.
++        """
++        # if has alpha channel, use it directly; otherwise, remove background
++        has_alpha = False
++        if input.mode == 'RGBA':
++            alpha = np.array(input)[:, :, 3]
++            if not np.all(alpha == 255):
++                has_alpha = True
++        max_size = max(input.size)
++        scale = min(1, 1024 / max_size)
++        if scale < 1:
++            input = input.resize((int(input.width * scale), int(input.height * scale)), Image.Resampling.LANCZOS)
++        if has_alpha:
++            output = input
++        else:
++            input = input.convert('RGB')
++            if self.low_vram:
++                self.rembg_model.to(self.device)
++            output = self.rembg_model(input)
++            if self.low_vram:
++                self.rembg_model.cpu()
++        output_np = np.array(output)
++        alpha = output_np[:, :, 3]
++        bbox = np.argwhere(alpha > 0.8 * 255)
++        bbox = np.min(bbox[:, 1]), np.min(bbox[:, 0]), np.max(bbox[:, 1]), np.max(bbox[:, 0])
++        center = (bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2
++        size = max(bbox[2] - bbox[0], bbox[3] - bbox[1])
++        size = int(size * 1)
++        bbox = center[0] - size // 2, center[1] - size // 2, center[0] + size // 2, center[1] + size // 2
++        output = output.crop(bbox)  # type: ignore
++        output = np.array(output).astype(np.float32) / 255
++        output = output[:, :, :3] * output[:, :, 3:4]
++        output = Image.fromarray((output * 255).astype(np.uint8))
++        return output
++
++    # def preprocess_image(self, input: Image.Image) -> Image.Image:
++    #     """
++    #     Preprocess the input image.
++    #     """
++    #     max_size = max(input.size)
++    #     scale = min(1, 1024 / max_size)
++    #     if scale < 1:
++    #         input = input.resize((int(input.width * scale), int(input.height * scale)), Image.Resampling.LANCZOS)
++    #     output = input
++    #     output_np = np.array(output)
++    #     # crop outer black/white borders
++    #     if output_np.ndim == 3:
++    #         rgb = output_np[:, :, :3]
++    #         black_thr = 8
++    #         white_thr = 247
++    #         is_black = np.all(rgb <= black_thr, axis=2)
++    #         is_white = np.all(rgb >= white_thr, axis=2)
++    #         border_bg = is_black | is_white
++    #         if output_np.shape[2] == 4:
++    #             alpha = output_np[:, :, 3]
++    #             border_bg = border_bg | (alpha == 0)
++    #         fg = ~border_bg
++    #         if np.any(fg):
++    #             ys, xs = np.where(fg)
++    #             y1, y2 = ys.min(), ys.max() + 1
++    #             x1, x2 = xs.min(), xs.max() + 1
++    #             output = output.crop((x1, y1, x2, y2))
++    #     # alpha = output_np[:, :, 3]
++    #     # bbox = np.argwhere(alpha > 0.8 * 255)
++    #     # bbox = np.min(bbox[:, 1]), np.min(bbox[:, 0]), np.max(bbox[:, 1]), np.max(bbox[:, 0])
++    #     # center = (bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2
++    #     # size = max(bbox[2] - bbox[0], bbox[3] - bbox[1])
++    #     # size = int(size * 1)
++    #     # bbox = center[0] - size // 2, center[1] - size // 2, center[0] + size // 2, center[1] + size // 2
++    #     # output = output.crop(bbox)  # type: ignore
++    #     output = np.array(output).astype(np.float32) / 255
++    #     # output = output[:, :, :3] * output[:, :, 3:4]
++    #     output = Image.fromarray((output * 255).astype(np.uint8))
++    #     return output
++
++    def get_cond(self, image: Union[torch.Tensor, list[Image.Image]], resolution: int, include_neg_cond: bool = True) -> dict:
++        """
++        Get the conditioning information for the model.
++
++        Args:
++            image (Union[torch.Tensor, list[Image.Image]]): The image prompts.
++
++        Returns:
++            dict: The conditioning information
++        """
++        self.image_cond_model.image_size = resolution
++        if self.low_vram:
++            self.image_cond_model.to(self.device)
++        cond = self.image_cond_model(image)
++        if self.low_vram:
++            self.image_cond_model.cpu()
++        if not include_neg_cond:
++            return {'cond': cond}
++        neg_cond = torch.zeros_like(cond)
++        return {
++            'cond': cond,
++            'neg_cond': neg_cond,
++        }
++
++    def sample_sparse_structure(
++        self,
++        ckpt_dir,
++        cond: dict,
++        resolution: int,
++        num_samples: int = 1,
++        sampler_params: dict = {},
++    ) -> torch.Tensor:
++        """
++        Sample sparse structures with the given conditioning.
++
++        Args:
++            cond (dict): The conditioning information.
++            resolution (int): The resolution of the sparse structure.
++            num_samples (int): The number of samples to generate.
++            sampler_params (dict): Additional parameters for the sampler.
++        """
++        # Sample sparse structure latent
++        flow_model = self.models['sparse_structure_flow_model']
++        reso = flow_model.resolution
++        in_channels = flow_model.in_channels
++        noise = torch.randn(num_samples, in_channels, reso, reso, reso).to(self.device)
++        sampler_params = {**self.sparse_structure_sampler_params, **sampler_params}
++
++        flow_model = PeftModel.from_pretrained(flow_model, str(ckpt_dir))
++        try:
++            if self.low_vram:
++                flow_model.to(self.device)
++            z_s = self.sparse_structure_sampler.sample(
++                flow_model,
++                noise,
++                **cond,
++                **sampler_params,
++                verbose=True,
++                tqdm_desc="Sampling sparse structure",
++            ).samples
++        finally:
++            if self.low_vram:
++                flow_model.cpu()
++            flow_model.unload()
++
++        # Decode sparse structure latent
++        decoder = self.models['sparse_structure_decoder']
++        if self.low_vram:
++            decoder.to(self.device)
++        decoded = decoder(z_s)>0
++        print(f"decoded.shape:{decoded.shape}") # ([1, 1, 64, 64, 64])
++
++        vox = decoded[0, 0] > 0  # [64,64,64] bool
++        idx = torch.argwhere(vox)  # [N,3], 列是 (z, y, x)
++        if idx.numel() == 0:
++            print("没有非零体素")
++        else:
++            zmin, ymin, xmin = idx.min(dim=0).values.tolist()
++            zmax, ymax, xmax = idx.max(dim=0).values.tolist()
++            # 常用两种 box 表示：
++            # 1) 闭区间 [min, max]
++            box_closed = (zmin, ymin, xmin, zmax, ymax, xmax)
++            # 2) 半开区间 [min, max+1)（更适合切片）
++            box_half_open = (zmin, ymin, xmin, zmax + 1, ymax + 1, xmax + 1)
++            print("closed box:", box_closed)
++            print("half-open box:", box_half_open)
++
++
++        if self.low_vram:
++            decoder.cpu()
++        if resolution != decoded.shape[2]:
++            ratio = decoded.shape[2] // resolution
++            decoded = torch.nn.functional.max_pool3d(decoded.float(), ratio, ratio, 0) > 0.5
++        print(f"decoded after max_pool3d .shape:{decoded.shape}")
++
++        coords = torch.argwhere(decoded)[:, [0, 2, 3, 4]].int()
++        print(f"coords.shape:{coords.shape}") # ([N, 4])
++        return coords
++
++    def sample_sparse_structure_raw(
++        self,
++        cond: dict,
++        resolution: int,
++        num_samples: int = 1,
++        sampler_params: dict = {},
++    ) -> torch.Tensor:
++        """
++        Sample sparse structures with the given conditioning.
++
++        Args:
++            cond (dict): The conditioning information.
++            resolution (int): The resolution of the sparse structure.
++            num_samples (int): The number of samples to generate.
++            sampler_params (dict): Additional parameters for the sampler.
++        """
++        # Sample sparse structure latent
++        flow_model = self.models['sparse_structure_flow_model']
++        reso = flow_model.resolution
++        in_channels = flow_model.in_channels
++        noise = torch.randn(num_samples, in_channels, reso, reso, reso).to(self.device)
++        sampler_params = {**self.sparse_structure_sampler_params, **sampler_params}
++        if self.low_vram:
++            flow_model.to(self.device)
++        z_s = self.sparse_structure_sampler.sample(
++            flow_model,
++            noise,
++            **cond,
++            **sampler_params,
++            verbose=True,
++            tqdm_desc="Sampling sparse structure",
++        ).samples
++        if self.low_vram:
++            flow_model.cpu()
++
++        # Decode sparse structure latent
++        decoder = self.models['sparse_structure_decoder']
++        if self.low_vram:
++            decoder.to(self.device)
++        decoded = decoder(z_s)>0
++        if self.low_vram:
++            decoder.cpu()
++        if resolution != decoded.shape[2]:
++            ratio = decoded.shape[2] // resolution
++            decoded = torch.nn.functional.max_pool3d(decoded.float(), ratio, ratio, 0) > 0.5
++        coords = torch.argwhere(decoded)[:, [0, 2, 3, 4]].int()
++        return coords
++
++    def sample_shape_slat(
++        self,
++        cond: dict,
++        flow_model,
++        coords: torch.Tensor,
++        sampler_params: dict = {},
++    ) -> SparseTensor:
++        """
++        Sample structured latent with the given conditioning.
++
++        Args:
++            cond (dict): The conditioning information.
++            coords (torch.Tensor): The coordinates of the sparse structure.
++            sampler_params (dict): Additional parameters for the sampler.
++        """
++        # Sample structured latent
++        noise = SparseTensor(
++            feats=torch.randn(coords.shape[0], flow_model.in_channels).to(self.device),
++            coords=coords,
++        )
++        sampler_params = {**self.shape_slat_sampler_params, **sampler_params}
++        if self.low_vram:
++            flow_model.to(self.device)
++        slat = self.shape_slat_sampler.sample(
++            flow_model,
++            noise,
++            **cond,
++            **sampler_params,
++            verbose=True,
++            tqdm_desc="Sampling shape SLat",
++        ).samples
++        if self.low_vram:
++            flow_model.cpu()
++
++        std = torch.tensor(self.shape_slat_normalization['std'])[None].to(slat.device)
++        mean = torch.tensor(self.shape_slat_normalization['mean'])[None].to(slat.device)
++        slat = slat * std + mean
++
++        return slat
++
++    def sample_shape_slat_cascade(
++        self,
++        lr_cond: dict,
++        cond: dict,
++        flow_model_lr,
++        flow_model,
++        lr_resolution: int,
++        resolution: int,
++        coords: torch.Tensor,
++        sampler_params: dict = {},
++        max_num_tokens: int = 49152,
++    ) -> SparseTensor:
++        """
++        Sample structured latent with the given conditioning.
++
++        Args:
++            cond (dict): The conditioning information.
++            coords (torch.Tensor): The coordinates of the sparse structure.
++            sampler_params (dict): Additional parameters for the sampler.
++        """
++        # LR
++        noise = SparseTensor(
++            feats=torch.randn(coords.shape[0], flow_model_lr.in_channels).to(self.device),
++            coords=coords,
++        )
++        sampler_params = {**self.shape_slat_sampler_params, **sampler_params}
++        if self.low_vram:
++            flow_model_lr.to(self.device)
++        slat = self.shape_slat_sampler.sample(
++            flow_model_lr,
++            noise,
++            **lr_cond,
++            **sampler_params,
++            verbose=True,
++            tqdm_desc="Sampling shape SLat",
++        ).samples
++        if self.low_vram:
++            flow_model_lr.cpu()
++        std = torch.tensor(self.shape_slat_normalization['std'])[None].to(slat.device)
++        mean = torch.tensor(self.shape_slat_normalization['mean'])[None].to(slat.device)
++        slat = slat * std + mean
++
++        # Upsample
++        if self.low_vram:
++            self.models['shape_slat_decoder'].to(self.device)
++            self.models['shape_slat_decoder'].low_vram = True
++        hr_coords = self.models['shape_slat_decoder'].upsample(slat, upsample_times=4)
++        if self.low_vram:
++            self.models['shape_slat_decoder'].cpu()
++            self.models['shape_slat_decoder'].low_vram = False
++        hr_resolution = resolution
++        while True:
++            quant_coords = torch.cat([
++                hr_coords[:, :1],
++                ((hr_coords[:, 1:] + 0.5) / lr_resolution * (hr_resolution // 16)).int(),
++            ], dim=1)
++            coords = quant_coords.unique(dim=0)
++            num_tokens = coords.shape[0]
++            if num_tokens < max_num_tokens or hr_resolution == 1024:
++                if hr_resolution != resolution:
++                    print(f"Due to the limited number of tokens, the resolution is reduced to {hr_resolution}.")
++                break
++            hr_resolution -= 128
++
++        # Sample structured latent
++        noise = SparseTensor(
++            feats=torch.randn(coords.shape[0], flow_model.in_channels).to(self.device),
++            coords=coords,
++        )
++        sampler_params = {**self.shape_slat_sampler_params, **sampler_params}
++        if self.low_vram:
++            flow_model.to(self.device)
++        slat = self.shape_slat_sampler.sample(
++            flow_model,
++            noise,
++            **cond,
++            **sampler_params,
++            verbose=True,
++            tqdm_desc="Sampling shape SLat",
++        ).samples
++        if self.low_vram:
++            flow_model.cpu()
++
++        std = torch.tensor(self.shape_slat_normalization['std'])[None].to(slat.device)
++        mean = torch.tensor(self.shape_slat_normalization['mean'])[None].to(slat.device)
++        slat = slat * std + mean
++
++        return slat, hr_resolution
++
++    def decode_shape_slat(
++        self,
++        slat: SparseTensor,
++        resolution: int,
++    ) -> Tuple[List[Mesh], List[SparseTensor]]:
++        """
++        Decode the structured latent.
++
++        Args:
++            slat (SparseTensor): The structured latent.
++
++        Returns:
++            List[Mesh]: The decoded meshes.
++            List[SparseTensor]: The decoded substructures.
++        """
++        self.models['shape_slat_decoder'].set_resolution(resolution)
++        if self.low_vram:
++            self.models['shape_slat_decoder'].to(self.device)
++            self.models['shape_slat_decoder'].low_vram = True
++        ret = self.models['shape_slat_decoder'](slat, return_subs=True)
++        if self.low_vram:
++            self.models['shape_slat_decoder'].cpu()
++            self.models['shape_slat_decoder'].low_vram = False
++        return ret
++
++    def sample_tex_slat(
++        self,
++        cond: dict,
++        flow_model,
++        shape_slat: SparseTensor,
++        sampler_params: dict = {},
++    ) -> SparseTensor:
++        """
++        Sample structured latent with the given conditioning.
++
++        Args:
++            cond (dict): The conditioning information.
++            shape_slat (SparseTensor): The structured latent for shape
++            sampler_params (dict): Additional parameters for the sampler.
++        """
++        # Sample structured latent
++        std = torch.tensor(self.shape_slat_normalization['std'])[None].to(shape_slat.device)
++        mean = torch.tensor(self.shape_slat_normalization['mean'])[None].to(shape_slat.device)
++        shape_slat = (shape_slat - mean) / std
++
++        in_channels = flow_model.in_channels if isinstance(flow_model, nn.Module) else flow_model[0].in_channels
++        noise = shape_slat.replace(feats=torch.randn(shape_slat.coords.shape[0], in_channels - shape_slat.feats.shape[1]).to(self.device))
++        sampler_params = {**self.tex_slat_sampler_params, **sampler_params}
++        if self.low_vram:
++            flow_model.to(self.device)
++        slat = self.tex_slat_sampler.sample(
++            flow_model,
++            noise,
++            concat_cond=shape_slat,
++            **cond,
++            **sampler_params,
++            verbose=True,
++            tqdm_desc="Sampling texture SLat",
++        ).samples
++        if self.low_vram:
++            flow_model.cpu()
++
++        std = torch.tensor(self.tex_slat_normalization['std'])[None].to(slat.device)
++        mean = torch.tensor(self.tex_slat_normalization['mean'])[None].to(slat.device)
++        slat = slat * std + mean
++
++        return slat
++
++    def decode_tex_slat(
++        self,
++        slat: SparseTensor,
++        subs: List[SparseTensor],
++    ) -> SparseTensor:
++        """
++        Decode the structured latent.
++
++        Args:
++            slat (SparseTensor): The structured latent.
++
++        Returns:
++            SparseTensor: The decoded texture voxels
++        """
++        if self.low_vram:
++            self.models['tex_slat_decoder'].to(self.device)
++        ret = self.models['tex_slat_decoder'](slat, guide_subs=subs) * 0.5 + 0.5
++        if self.low_vram:
++            self.models['tex_slat_decoder'].cpu()
++        return ret
++
++    @torch.no_grad()
++    def decode_latent(
++        self,
++        shape_slat: SparseTensor,
++        tex_slat: SparseTensor,
++        resolution: int,
++    ) -> List[MeshWithVoxel]:
++        """
++        Decode the latent codes.
++
++        Args:
++            shape_slat (SparseTensor): The structured latent for shape.
++            tex_slat (SparseTensor): The structured latent for texture.
++            resolution (int): The resolution of the output.
++        """
++        meshes, subs = self.decode_shape_slat(shape_slat, resolution)
++        tex_voxels = self.decode_tex_slat(tex_slat, subs)
++        out_mesh = []
++        for m, v in zip(meshes, tex_voxels):
++            m.fill_holes()
++            out_mesh.append(
++                MeshWithVoxel(
++                    m.vertices, m.faces,
++                    origin = [-0.5, -0.5, -0.5],
++                    voxel_size = 1 / resolution,
++                    coords = v.coords[:, 1:],
++                    attrs = v.feats,
++                    voxel_shape = torch.Size([*v.shape, *v.spatial_shape]),
++                    layout=self.pbr_attr_layout
++                )
++            )
++        return out_mesh
++
++    @torch.no_grad()
++    def run(
++        self,
++        ckpt_dir,
++        image: Image.Image,
++        num_samples: int = 1,
++        seed: int = 42,
++        sparse_structure_sampler_params: dict = {},
++        shape_slat_sampler_params: dict = {},
++        tex_slat_sampler_params: dict = {},
++        preprocess_image: bool = True,
++        return_latent: bool = False,
++        pipeline_type: Optional[str] = None,
++        max_num_tokens: int = 49152,
++    ) -> List[MeshWithVoxel]:
++        """
++        Run the pipeline.
++
++        Args:
++            image (Image.Image): The image prompt.
++            num_samples (int): The number of samples to generate.
++            seed (int): The random seed.
++            sparse_structure_sampler_params (dict): Additional parameters for the sparse structure sampler.
++            shape_slat_sampler_params (dict): Additional parameters for the shape SLat sampler.
++            tex_slat_sampler_params (dict): Additional parameters for the texture SLat sampler.
++            preprocess_image (bool): Whether to preprocess the image.
++            return_latent (bool): Whether to return the latent codes.
++            pipeline_type (str): The type of the pipeline. Options: '512', '1024', '1024_cascade', '1536_cascade'.
++            max_num_tokens (int): The maximum number of tokens to use.
++        """
++        # Check pipeline type
++        pipeline_type = pipeline_type or self.default_pipeline_type
++        if pipeline_type == '512':
++            assert 'shape_slat_flow_model_512' in self.models, "No 512 resolution shape SLat flow model found."
++            assert 'tex_slat_flow_model_512' in self.models, "No 512 resolution texture SLat flow model found."
++        elif pipeline_type == '1024':
++            assert 'shape_slat_flow_model_1024' in self.models, "No 1024 resolution shape SLat flow model found."
++            assert 'tex_slat_flow_model_1024' in self.models, "No 1024 resolution texture SLat flow model found."
++        elif pipeline_type == '1024_cascade':
++            assert 'shape_slat_flow_model_512' in self.models, "No 512 resolution shape SLat flow model found."
++            assert 'shape_slat_flow_model_1024' in self.models, "No 1024 resolution shape SLat flow model found."
++            assert 'tex_slat_flow_model_1024' in self.models, "No 1024 resolution texture SLat flow model found."
++        elif pipeline_type == '1536_cascade':
++            assert 'shape_slat_flow_model_512' in self.models, "No 512 resolution shape SLat flow model found."
++            assert 'shape_slat_flow_model_1024' in self.models, "No 1024 resolution shape SLat flow model found."
++            assert 'tex_slat_flow_model_1024' in self.models, "No 1024 resolution texture SLat flow model found."
++        else:
++            raise ValueError(f"Invalid pipeline type: {pipeline_type}")
++
++        if preprocess_image:
++            image = self.preprocess_image(image)
++        torch.manual_seed(seed)
++        cond_512 = self.get_cond([image], 512)
++        cond_1024 = self.get_cond([image], 1024) if pipeline_type != '512' else None
++        ss_res = {'512': 32, '1024': 64, '1024_cascade': 32, '1536_cascade': 32}[pipeline_type]
++        if ckpt_dir is not None:
++            coords = self.sample_sparse_structure(
++                ckpt_dir, cond_512, ss_res,
++                num_samples, sparse_structure_sampler_params
++            )
++        else :
++            coords = self.sample_sparse_structure_raw(
++                cond_512, ss_res,
++                num_samples, sparse_structure_sampler_params
++            )
++        if pipeline_type == '512':
++            shape_slat = self.sample_shape_slat(
++                cond_512, self.models['shape_slat_flow_model_512'],
++                coords, shape_slat_sampler_params
++            )
++            tex_slat = self.sample_tex_slat(
++                cond_512, self.models['tex_slat_flow_model_512'],
++                shape_slat, tex_slat_sampler_params
++            )
++            res = 512
++        elif pipeline_type == '1024':
++            shape_slat = self.sample_shape_slat(
++                cond_1024, self.models['shape_slat_flow_model_1024'],
++                coords, shape_slat_sampler_params
++            )
++            tex_slat = self.sample_tex_slat(
++                cond_1024, self.models['tex_slat_flow_model_1024'],
++                shape_slat, tex_slat_sampler_params
++            )
++            res = 1024
++        elif pipeline_type == '1024_cascade':
++            shape_slat, res = self.sample_shape_slat_cascade(
++                cond_512, cond_1024,
++                self.models['shape_slat_flow_model_512'], self.models['shape_slat_flow_model_1024'],
++                512, 1024,
++                coords, shape_slat_sampler_params,
++                max_num_tokens
++            )
++            tex_slat = self.sample_tex_slat(
++                cond_1024, self.models['tex_slat_flow_model_1024'],
++                shape_slat, tex_slat_sampler_params
++            )
++        elif pipeline_type == '1536_cascade':
++            shape_slat, res = self.sample_shape_slat_cascade(
++                cond_512, cond_1024,
++                self.models['shape_slat_flow_model_512'], self.models['shape_slat_flow_model_1024'],
++                512, 1536,
++                coords, shape_slat_sampler_params,
++                max_num_tokens
++            )
++            tex_slat = self.sample_tex_slat(
++                cond_1024, self.models['tex_slat_flow_model_1024'],
++                shape_slat, tex_slat_sampler_params
++            )
++        torch.cuda.empty_cache()
++        out_mesh = self.decode_latent(shape_slat, tex_slat, res)
++        if return_latent:
++            return out_mesh, (shape_slat, tex_slat, res)
++        else:
++            return out_mesh
++
++    @contextmanager
++    def inject_sampler_multi_image(
++        self,
++        sampler_name: str,
++        num_images: int,
++        num_steps: int,
++        mode: Literal['stochastic', 'multidiffusion'] = 'stochastic',
++        is_cascade: bool = False,
++    ):
++        """
++        Inject a sampler with multiple images as condition.
++
++        Args:
++            sampler_name (str): The name of the sampler to inject.
++            num_images (int): The number of images to condition on.
++            num_steps (int): The number of steps to run the sampler for.
++        """
++        sampler = getattr(self, sampler_name)
++        setattr(sampler, f'_old_inference_model', sampler._inference_model)
++
++        if mode == 'stochastic':
++            if num_images > num_steps:
++                print(f"\033[93mWarning: number of conditioning images is greater than number of steps for {sampler_name}. "
++                    "This may lead to performance degradation.\033[0m")
++            if not is_cascade:
++                cond_indices = (np.arange(num_steps) % num_images).tolist()
++            else :
++                cond_indices = (np.arange(num_steps*2) % num_images).tolist()
++            def _new_inference_model(self, model, x_t, t, cond, **kwargs):
++                cond_idx = cond_indices.pop(0)
++                cond_i = cond[cond_idx:cond_idx+1]
++                return self._old_inference_model(model, x_t, t, cond=cond_i, **kwargs)
++
++        elif mode =='multidiffusion':
++            from .samplers import FlowEulerSampler
++            def _new_inference_model(self, model, x_t, t, cond, neg_cond, cfg_strength, cfg_interval, **kwargs):
++                if cfg_interval[0] <= t <= cfg_interval[1]:
++                    preds = []
++                    for i in range(len(cond)):
++                        preds.append(FlowEulerSampler._inference_model(self, model, x_t, t, cond[i:i+1], **kwargs))
++                    pred = sum(preds) / len(preds)
++                    neg_pred = FlowEulerSampler._inference_model(self, model, x_t, t, neg_cond, **kwargs)
++                    return (1 + cfg_strength) * pred - cfg_strength * neg_pred
++                else:
++                    preds = []
++                    for i in range(len(cond)):
++                        preds.append(FlowEulerSampler._inference_model(self, model, x_t, t, cond[i:i+1], **kwargs))
++                    pred = sum(preds) / len(preds)
++                    return pred
++
++        else:
++            raise ValueError(f"Unsupported mode: {mode}")
++
++        sampler._inference_model = _new_inference_model.__get__(sampler, type(sampler))
++
++        yield
++
++        sampler._inference_model = sampler._old_inference_model
++        delattr(sampler, f'_old_inference_model')
++
++
++
++    @torch.no_grad()
++    def run_multi_image(
++        self,
++        images: List[Image.Image],
++        num_samples: int = 1,
++        seed: int = 42,
++        sparse_structure_sampler_params: dict = {},
++        shape_slat_sampler_params: dict = {},
++        tex_slat_sampler_params: dict = {},
++        pipeline_type: Optional[str] = None,
++        preprocess_image: bool = True,
++        mode: Literal['stochastic', 'multidiffusion'] = 'stochastic',
++        return_latent: bool = False,
++        max_num_tokens: int = 49152,
++    ) -> List[MeshWithVoxel]:
++        """
++        Run the pipeline.
++
++        Args:
++            image (Image.Image): The image prompt.
++            num_samples (int): The number of samples to generate.
++            seed (int): The random seed.
++            sparse_structure_sampler_params (dict): Additional parameters for the sparse structure sampler.
++            shape_slat_sampler_params (dict): Additional parameters for the shape SLat sampler.
++            tex_slat_sampler_params (dict): Additional parameters for the texture SLat sampler.
++            preprocess_image (bool): Whether to preprocess the image.
++            return_latent (bool): Whether to return the latent codes.
++            pipeline_type (str): The type of the pipeline. Options: '512', '1024', '1024_cascade', '1536_cascade'.
++            max_num_tokens (int): The maximum number of tokens to use.
++        """
++        pipeline_type = pipeline_type or self.default_pipeline_type
++        if pipeline_type == '512':
++            assert 'shape_slat_flow_model_512' in self.models, "No 512 resolution shape SLat flow model found."
++            assert 'tex_slat_flow_model_512' in self.models, "No 512 resolution texture SLat flow model found."
++        elif pipeline_type == '1024':
++            assert 'shape_slat_flow_model_1024' in self.models, "No 1024 resolution shape SLat flow model found."
++            assert 'tex_slat_flow_model_1024' in self.models, "No 1024 resolution texture SLat flow model found."
++        elif pipeline_type == '1024_cascade':
++            assert 'shape_slat_flow_model_512' in self.models, "No 512 resolution shape SLat flow model found."
++            assert 'shape_slat_flow_model_1024' in self.models, "No 1024 resolution shape SLat flow model found."
++            assert 'tex_slat_flow_model_1024' in self.models, "No 1024 resolution texture SLat flow model found."
++        elif pipeline_type == '1536_cascade':
++            assert 'shape_slat_flow_model_512' in self.models, "No 512 resolution shape SLat flow model found."
++            assert 'shape_slat_flow_model_1024' in self.models, "No 1024 resolution shape SLat flow model found."
++            assert 'tex_slat_flow_model_1024' in self.models, "No 1024 resolution texture SLat flow model found."
++        else:
++            raise ValueError(f"Invalid pipeline type: {pipeline_type}")
++
++        if preprocess_image:
++            images = [self.preprocess_image(image) for image in images]
++        cond_512 = self.get_cond(images, 512)
++        cond_1024 = self.get_cond(images, 1024) if pipeline_type != '512' else None
++        ss_res = {'512': 32, '1024': 64, '1024_cascade': 32, '1536_cascade': 32}[pipeline_type]
++        cond_512['neg_cond'] = cond_512['neg_cond'][:1]
++        if cond_1024 is not None :
++            cond_1024['neg_cond'] = cond_1024['neg_cond'][:1]
++        torch.manual_seed(seed)
++        ss_steps = {**self.sparse_structure_sampler_params, **sparse_structure_sampler_params}.get('steps')
++        slat_steps = {**self.shape_slat_sampler_params, **shape_slat_sampler_params}.get('steps')
++        tex_slat_steps = {**self.tex_slat_sampler_params, **tex_slat_sampler_params}.get('steps')
++
++        with self.inject_sampler_multi_image('sparse_structure_sampler', len(images), ss_steps, mode=mode):
++            coords = self.sample_sparse_structure(cond_512, ss_res, num_samples, sparse_structure_sampler_params)
++
++        if pipeline_type == '512':
++            with self.inject_sampler_multi_image('shape_slat_sampler', len(images), slat_steps, mode=mode):
++                shape_slat = self.sample_shape_slat(
++                    cond_512, self.models['shape_slat_flow_model_512'],
++                    coords, shape_slat_sampler_params
++                )
++            with self.inject_sampler_multi_image('tex_slat_sampler', len(images), tex_slat_steps, mode=mode):
++                tex_slat = self.sample_tex_slat(
++                    cond_512, self.models['tex_slat_flow_model_512'],
++                    shape_slat, tex_slat_sampler_params
++                )
++            res = 512
++        elif pipeline_type == '1024':
++            with self.inject_sampler_multi_image('shape_slat_sampler', len(images), slat_steps, mode=mode):
++                shape_slat = self.sample_shape_slat(
++                    cond_1024, self.models['shape_slat_flow_model_1024'],
++                    coords, shape_slat_sampler_params
++                )
++            with self.inject_sampler_multi_image('tex_slat_sampler', len(images), tex_slat_steps, mode=mode):
++                tex_slat = self.sample_tex_slat(
++                    cond_1024, self.models['tex_slat_flow_model_1024'],
++                    shape_slat, tex_slat_sampler_params
++                )
++            res = 1024
++        elif pipeline_type == '1024_cascade':
++            with self.inject_sampler_multi_image('shape_slat_sampler', len(images), slat_steps, mode=mode,is_cascade=True):
++                shape_slat, res = self.sample_shape_slat_cascade(
++                    cond_512, cond_1024,
++                    self.models['shape_slat_flow_model_512'], self.models['shape_slat_flow_model_1024'],
++                    512, 1024,
++                    coords, shape_slat_sampler_params,
++                    max_num_tokens
++                )
++            with self.inject_sampler_multi_image('tex_slat_sampler', len(images), tex_slat_steps, mode=mode,is_cascade=True):
++                tex_slat = self.sample_tex_slat(
++                    cond_1024, self.models['tex_slat_flow_model_1024'],
++                    shape_slat, tex_slat_sampler_params
++                )
++        elif pipeline_type == '1536_cascade':
++            with self.inject_sampler_multi_image('shape_slat_sampler', len(images), slat_steps, mode=mode,is_cascade=True):
++                shape_slat, res = self.sample_shape_slat_cascade(
++                    cond_512, cond_1024,
++                    self.models['shape_slat_flow_model_512'], self.models['shape_slat_flow_model_1024'],
++                    512, 1536,
++                    coords, shape_slat_sampler_params,
++                    max_num_tokens
++                )
++            with self.inject_sampler_multi_image('tex_slat_sampler', len(images), tex_slat_steps, mode=mode,is_cascade=True):
++                tex_slat = self.sample_tex_slat(
++                    cond_1024, self.models['tex_slat_flow_model_1024'],
++                    shape_slat, tex_slat_sampler_params
++                )
++        torch.cuda.empty_cache()
++        out_mesh = self.decode_latent(shape_slat, tex_slat, res)
++        if return_latent:
++            return out_mesh, (shape_slat, tex_slat, res)
++        else:
++            return out_mesh
