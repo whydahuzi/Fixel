@@ -17,6 +17,8 @@ top-view floorplans into complete house-level 3D scenes.
 ```
 index.html            # project page
 css/, js/             # page styling & interactions
+pipeline/             # inference code and setup guide
+run_pipeline.sh       # five-stage inference entry point
 assets/
   models/             # web-optimized generated GLB scenes (interactive viewer)
   videos/             # intro video + turntable renderings of generated scenes
@@ -32,6 +34,23 @@ The interactive viewer uses [`<model-viewer>`](https://modelviewer.dev/); GLBs a
 python -m http.server 8000
 # open http://localhost:8000
 ```
+
+## Inference code
+
+Run Fixel on a color-coded top-view floor plan to segment furniture, enhance the object crops, build the room structure, lift objects with TRELLIS.2, and export the assembled GLB. The [pipeline guide](pipeline/README.md) covers installation, inputs, checkpoints, and how to resume individual stages.
+
+```bash
+bash run_pipeline.sh inputs runs/intermediate runs/scenes
+```
+
+## Acknowledgments
+
+Fixel builds on these upstream projects.
+
+- **TRELLIS.2** generates textured object meshes. [Source](https://github.com/microsoft/TRELLIS.2) · [Model](https://huggingface.co/microsoft/TRELLIS.2-4B) · [Upstream license](pipeline/lifting/TRELLIS.2-LICENSE)
+- **Segment Anything Model 3 (SAM 3)** provides instance segmentation through Hugging Face Transformers. [Source](https://github.com/facebookresearch/sam3) · [Model and access](https://huggingface.co/facebook/sam3) · [Upstream license](https://github.com/facebookresearch/sam3/blob/main/LICENSE)
+- **Blender** builds the room structure and assembles the scene. **PyTorch3D** renders silhouettes for pose alignment. [Blender](https://www.blender.org/) · [PyTorch3D](https://github.com/facebookresearch/pytorch3d)
+- **Qwen3-VL** provides optional object-aware prompts. [Source](https://github.com/QwenLM/Qwen3-VL) · [Model](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct)
 
 ## License
 

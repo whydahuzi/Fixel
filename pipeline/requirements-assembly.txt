@@ -1,0 +1,3 @@
+# Install PyTorch3D against the PyTorch and CUDA versions in TRELLIS.2.
+imageio
+trimesh
