@@ -55,3 +55,9 @@ Fixel builds on these upstream projects.
 ## License
 
 Materials on this page are provided solely for academic and research purposes.
+
+## A personal note
+
+The idea for Fixel took shape in late 2025, and the core framework was largely in place by early 2026. At the time, agents’ 3D capabilities were still fairly limited. By mid-2026, advances in both capability and generalization had already made it difficult to compare Fixel directly with the 3D agents of that period.
+
+Fixel was the first computer vision project I led independently, from the initial idea through implementation. I’m keeping this repository as a record of that work and of the time I spent on it. A few things still feel unfinished. I also remember how happy I was doing the research.
